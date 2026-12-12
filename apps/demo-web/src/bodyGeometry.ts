@@ -10,6 +10,8 @@
  */
 
 export interface BodyParams {
+  /** Which sculpted base shape the mannequin takes (see bodyModel.ts). 'unspecified' is a blend of the two. */
+  sex?: 'female' | 'male' | 'unspecified';
   heightCm: number;
   chest: number;
   waist: number;

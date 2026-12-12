@@ -1,23 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { SizeChart } from '@fitting-room/fit-engine';
+import { ARM_PIVOT_INSET, H, armLength, layoutY, type BodyParams } from './bodyGeometry';
+import { RADIAL, bodyOutline, buildBodyModel, ringAt, ringPerimeter, ringWidth, type Ring as OutlineRing } from './bodyModel';
 import {
-  ARM_PIVOT_INSET,
-  H,
-  armLength,
-  armSections,
-  ellipsePerimeter,
-  ellipseSemiAxes,
-  girthAt,
-  layoutY,
-  legOffsetX,
-  legSections,
-  type BodyParams,
-} from './bodyGeometry';
-import {
+  EDGE_THICKNESS,
   FABRIC,
   LOWEST_HEM,
   SHELL_HALF_SEGMENTS,
   SHORT_SLEEVE_FRACTION,
+  buildShellEdges,
   buildShellHalf,
   buildSleeve,
   defaultLength,
@@ -40,6 +31,12 @@ const body: BodyParams = {
 };
 
 const tee: GarmentSpec = { chest: 104, shoulder: 40, length: 66 };
+const model = buildBodyModel(body);
+
+/** How far the ring reaches towards +x, cm. */
+function reachX(ring: OutlineRing): number {
+  return Math.max(...ring.r.map((v, k) => ring.cx + v * Math.cos((2 * Math.PI * k) / RADIAL)));
+}
 
 describe('garmentSpecFromChart', () => {
   const chart: SizeChart = {
@@ -126,39 +123,76 @@ describe('topFrame', () => {
 
   describe('rings', () => {
     const chestY = layoutY(body, H.chest);
-    const ringAt = (f: TopFrame, y: number) => f.rings.find((r) => Math.abs(r.y - y) < 1e-6)!;
+    const frameRing = (f: TopFrame, y: number) => f.rings.find((r) => Math.abs(r.y - y) < 1e-6)!;
 
     it('have the charted circumference where the garment is looser than the body', () => {
-      const r = ringAt(topFrame(body, tee), chestY);
-      expect(ellipsePerimeter(r.a, r.b)).toBeCloseTo(104, 0);
+      const r = frameRing(topFrame(body, tee), chestY);
+      expect(ringPerimeter(r.r)).toBeCloseTo(104, 0);
     });
 
     it('hug the body instead of cutting into it where the garment is tighter', () => {
-      const r = ringAt(topFrame(body, { chest: 70, length: 66 }), chestY);
-      const bodyAxes = ellipseSemiAxes(body.chest, 1.4);
-      expect(r.a).toBeCloseTo(bodyAxes.a + FABRIC, 6);
-      expect(r.b).toBeCloseTo(bodyAxes.b + FABRIC, 6);
+      const r = frameRing(topFrame(body, { chest: 70, length: 66 }), chestY);
+      const outline = bodyOutline(model, chestY);
+      // it clears the body by at least the fabric's thickness, and hugs it: where the body's outline slopes the cloth
+      // also clears it a little above and below, so it may stand a little further out there
+      r.r.forEach((v, k) => {
+        expect(v).toBeGreaterThanOrEqual(outline.r[k]! + FABRIC - 1e-9);
+        expect(v).toBeLessThan(outline.r[k]! + FABRIC + 0.6);
+      });
     });
 
     it('never fall inside the body anywhere along the shell', () => {
       for (const chest of [60, 86, 104, 140]) {
         const f = topFrame(body, { chest, shoulder: 30, length: 70 });
-        for (const r of f.rings) {
-          expect(r.a).toBeGreaterThan(0);
-          expect(r.b).toBeGreaterThan(0);
+        for (const ring of f.rings) {
+          const outline = bodyOutline(model, ring.y);
+          ring.r.forEach((v, k) => {
+            expect(Number.isFinite(v)).toBe(true);
+            expect(v).toBeGreaterThanOrEqual(outline.r[k]! + FABRIC - 1e-9);
+          });
         }
-        const r = ringAt(f, chestY);
-        const bodyAxes = ellipseSemiAxes(body.chest, 1.4);
-        expect(r.a).toBeGreaterThanOrEqual(bodyAxes.a + FABRIC - 1e-9);
-        expect(r.b).toBeGreaterThanOrEqual(bodyAxes.b + FABRIC - 1e-9);
+      }
+    });
+
+    it('stay outside the body between the rings too, not only at them (no chord cuts across a bulge)', () => {
+      for (const sex of ['female', 'male', 'unspecified'] as const) {
+        const p: BodyParams = { ...body, sex };
+        const m = buildBodyModel(p);
+        const f = topFrame(p, { chest: 104, shoulder: 40, length: 66 }, m);
+        for (let y = f.hemY + 0.1; y < f.neckY; y += 0.25) {
+          let i = 0;
+          while (i < f.rings.length - 2 && y > f.rings[i + 1]!.y) i++;
+          const [a, b] = [f.rings[i]!, f.rings[i + 1]!];
+          const t = (y - a.y) / (b.y - a.y);
+          const raw = ringAt(m.torso, y);
+          for (let k = 0; k < RADIAL; k++) {
+            const shell = a.r[k]! + (b.r[k]! - a.r[k]!) * t;
+            expect(shell).toBeGreaterThanOrEqual(raw.r[k]! - 0.05);
+          }
+        }
+      }
+    });
+
+    it('measure the body by its convex outline, which contains every point of the body', () => {
+      for (const y of [layoutY(body, H.hip), layoutY(body, H.waist), layoutY(body, H.chest), layoutY(body, H.neckBase)]) {
+        const outline = bodyOutline(model, y);
+        const raw = ringAt(model.torso, y);
+        raw.r.forEach((v, k) => expect(outline.r[k]!).toBeGreaterThanOrEqual(v - 1e-9));
+        // and it has no hollows: every turn of the outline bends the same way
+        const pts = outline.r.map((v, k): [number, number] => [v * Math.cos((2 * Math.PI * k) / RADIAL), v * Math.sin((2 * Math.PI * k) / RADIAL)]);
+        for (let k = 0; k < RADIAL; k++) {
+          const [a, b, c] = [pts[k]!, pts[(k + 1) % RADIAL]!, pts[(k + 2) % RADIAL]!];
+          expect((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])).toBeGreaterThanOrEqual(-1e-6);
+        }
       }
     });
 
     it('have the charted shoulder width at the shoulders, and stay outside a narrower garment', () => {
       const shoulderY = layoutY(body, H.shoulder);
-      expect(ringAt(topFrame(body, { ...tee, shoulder: 46 }), shoulderY).a).toBeCloseTo(23, 6);
+      const half = (f: TopFrame): number => ringWidth(frameRing(f, shoulderY).r) / 2;
+      expect(half(topFrame(body, { ...tee, shoulder: 46 }))).toBeCloseTo(23, 6);
       // a garment narrower than the body's 39 cm shoulders cannot be narrower than the body
-      expect(ringAt(topFrame(body, { ...tee, shoulder: 30 }), shoulderY).a).toBeGreaterThanOrEqual(19.5);
+      expect(half(topFrame(body, { ...tee, shoulder: 30 }))).toBeGreaterThanOrEqual(19.5);
     });
 
     it('enclose the legs where a long hem reaches below the crotch', () => {
@@ -166,8 +200,8 @@ describe('topFrame', () => {
       const hem = f.rings[0]!;
       expect(hem.y).toBeLessThan(layoutY(body, H.crotch));
       // legs sit side by side: the shell must reach past the outer edge of each leg
-      const outerLeg = legOffsetX(body) + girthAt(legSections(body), hem.y) / (2 * Math.PI);
-      expect(hem.a).toBeGreaterThanOrEqual(outerLeg + FABRIC - 1e-9);
+      // (the shell is sampled at fixed angles, so it can fall a hair short of the fabric gap along x)
+      expect(reachX(hem)).toBeGreaterThanOrEqual(reachX(ringAt(model.legL, hem.y)) + FABRIC * 0.9);
     });
   });
 });
@@ -199,16 +233,19 @@ describe('buildShellHalf', () => {
   const perRing = SHELL_HALF_SEGMENTS + 1;
   const n = SHELL_HALF_SEGMENTS;
 
-  it('puts the front panel at z >= 0 and the back panel at z <= 0, meeting at the side seams', () => {
-    for (let i = 0; i < front.positions.length / 3; i++) {
-      expect(front.positions[i * 3 + 2]!).toBeGreaterThanOrEqual(-1e-6);
-      expect(back.positions[i * 3 + 2]!).toBeLessThanOrEqual(1e-6);
-    }
+  it('puts the front panel in front of each ring\'s centre and the back panel behind it, meeting at the side seams', () => {
     for (let r = 0; r < frame.rings.length; r++) {
+      const { cz } = frame.rings[r]!;
+      for (let k = 0; k <= n; k++) {
+        const i = r * perRing + k;
+        expect(front.positions[i * 3 + 2]!).toBeGreaterThanOrEqual(cz - 1e-4);
+        expect(back.positions[i * 3 + 2]!).toBeLessThanOrEqual(cz + 1e-4);
+      }
       for (const k of [0, n]) {
         const i = r * perRing + k;
-        expect(front.positions[i * 3]!).toBeCloseTo(back.positions[i * 3]!, 6);
-        expect(front.positions[i * 3 + 2]!).toBeCloseTo(0, 6);
+        expect(front.positions[i * 3]!).toBeCloseTo(back.positions[i * 3]!, 4);
+        expect(front.positions[i * 3 + 2]!).toBeCloseTo(cz, 4);
+        expect(back.positions[i * 3 + 2]!).toBeCloseTo(cz, 4);
       }
     }
   });
@@ -273,11 +310,42 @@ describe('buildSleeve', () => {
     expect(buildSleeve(body, { chest: 104 }).cuffY).toBeCloseTo(-SHORT_SLEEVE_FRACTION * reach, 6);
   });
 
-  it('reaches from the cuff up to the top of the arm', () => {
+  it('reaches from the cuff over the top of the arm, and not above the shoulder seam by more than a dome', () => {
     const s = buildSleeve(body, { chest: 104, sleeveLength: 57 });
     const ys = Array.from({ length: s.positions.length / 3 }, (_, i) => s.positions[i * 3 + 1]!);
+    const seamY = layoutY(body, H.shoulder) - model.pivot.y; // in the arm's own coordinates
+    const armTop = model.armL.at(-1)!.y;
     expect(Math.min(...ys)).toBeCloseTo(s.cuffY, 6);
-    expect(Math.max(...ys)).toBeCloseTo(Math.max(...armSections(body).map((a) => a.y)), 6);
+    expect(Math.max(...ys)).toBeGreaterThan(armTop); // the dome covers the arm's own top
+    expect(Math.max(...ys)).toBeLessThan(armTop + 1.5);
+    expect(Math.max(...ys)).toBeLessThan(seamY + 1);
+  });
+
+  it('closes over at the top: the cap is narrower than the sleeve just below it', () => {
+    const s = buildSleeve(body, { chest: 104, sleeveLength: 57 });
+    const n = s.positions.length / 3;
+    const ys = Array.from({ length: n }, (_, i) => s.positions[i * 3 + 1]!);
+    const top = Math.max(...ys);
+    const width = (lo: number, hi: number): number => {
+      let m = 0;
+      for (let i = 0; i < n; i++) if (ys[i]! >= lo && ys[i]! <= hi) m = Math.max(m, Math.hypot(s.positions[i * 3]!, s.positions[i * 3 + 2]!));
+      return m;
+    };
+    expect(width(top - 0.01, top)).toBeLessThan(width(top - 8, top - 6));
+  });
+
+  it('turns its cuff inwards, so that the edge has a thickness', () => {
+    const s = buildSleeve(body, { chest: 104, sleeveLength: 57 });
+    const n = s.positions.length / 3;
+    let outer = 0;
+    let inner = Infinity;
+    for (let i = 0; i < n; i++) {
+      const y = s.positions[i * 3 + 1]!;
+      const r = Math.hypot(s.positions[i * 3]!, s.positions[i * 3 + 2]!);
+      if (Math.abs(y - s.cuffY) < 1e-6) outer = Math.max(outer, r);
+      else if (y > s.cuffY && y < s.cuffY + 0.2) inner = Math.min(inner, r);
+    }
+    expect(inner).toBeLessThan(outer);
   });
 
   it('is wider than the arm, and wider still on a looser garment', () => {
@@ -287,7 +355,7 @@ describe('buildSleeve', () => {
       for (let i = 0; i < s.positions.length / 3; i++) m = Math.max(m, Math.hypot(s.positions[i * 3]!, s.positions[i * 3 + 2]!));
       return m;
     };
-    const armRadius = (body.chest * 0.31) / (2 * Math.PI);
+    const armRadius = (body.chest * 0.29) / (2 * Math.PI); // the model's upper arm is 29% of the chest
     expect(widest(90)).toBeGreaterThan(armRadius);
     expect(widest(130)).toBeGreaterThan(widest(100));
     expect(widest(200)).toBeLessThanOrEqual(widest(300) + 1e-9); // the looseness is capped
@@ -297,7 +365,41 @@ describe('buildSleeve', () => {
     const s = buildSleeve(body, { chest: 104, sleeveLength: 57 });
     const { total, outward } = facesOutward(s.positions, s.indices);
     expect(total).toBeGreaterThan(100);
-    // the cap at the top faces up, so its triangles are edge-on to the axis test: allow for them
-    expect(outward).toBeGreaterThanOrEqual(total - 64);
+    // the cap at the top faces up, and the cuff's turned-in band faces inwards: allow for those two rings of triangles
+    expect(outward).toBeGreaterThanOrEqual(total - 100);
+  });
+});
+
+describe('buildShellEdges', () => {
+  const frame = topFrame(body, tee);
+
+  it('has a band at the hem and one at the neckline, on the same layout as a shell half', () => {
+    for (const side of ['front', 'back'] as const) {
+      const edges = buildShellEdges(frame, side);
+      const perRow = SHELL_HALF_SEGMENTS + 1;
+      expect(edges.positions.length / 3).toBe(4 * perRow);
+      expect(edges.uvs.length / 2).toBe(4 * perRow);
+      expect(edges.indices.length).toBe(2 * SHELL_HALF_SEGMENTS * 6);
+    }
+  });
+
+  it('turns inwards by the edge thickness: the inner edge sits inside the outer one, on the same side', () => {
+    const edges = buildShellEdges(frame, 'front');
+    const perRow = SHELL_HALF_SEGMENTS + 1;
+    const mid = Math.floor(SHELL_HALF_SEGMENTS / 2); // the centre of the front panel
+    const z = (row: number): number => edges.positions[(row * perRow + mid) * 3 + 2]!;
+    expect(z(1)).toBeLessThan(z(0)); // hem: the inner edge is closer to the body's axis than the outer
+    expect(z(2)).toBeLessThan(z(3)); // neckline likewise
+    expect(z(0) - z(1)).toBeCloseTo(EDGE_THICKNESS, 4);
+  });
+
+  it('keeps the hem band at the hem and the neckline band at the neck', () => {
+    const edges = buildShellEdges(frame, 'back');
+    const perRow = SHELL_HALF_SEGMENTS + 1;
+    const y = (row: number): number => edges.positions[row * perRow * 3 + 1]!;
+    expect(y(0)).toBeCloseTo(frame.hemY, 4); // positions are stored as float32
+    expect(y(1)).toBeGreaterThan(y(0));
+    expect(y(3)).toBeCloseTo(frame.neckY, 4);
+    expect(y(2)).toBeLessThan(y(3));
   });
 });

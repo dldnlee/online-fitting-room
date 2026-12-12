@@ -125,13 +125,15 @@ function zoneVerdictLabel(zone: Zone, verdict: Verdict): string {
 // ---- stage ------------------------------------------------------------------------------------------------------
 
 const stage = new Stage({ container: $('stage') });
+// development only: lets a script (or a person in the console) look at the figure from any side
+if (import.meta.env.DEV) (window as unknown as { __stage: Stage }).__stage = stage;
 
 function currentProduct(): SampleProduct | undefined {
   return state.products.find((p) => p.id === state.productId);
 }
 
 function refreshMannequin(): void {
-  const params = { heightCm: state.heightCm, ...state.body };
+  const params = { heightCm: state.heightCm, sex: state.sex, ...state.body };
   stage.mannequin.update(params);
   stage.ensureFits(figureTop(params)); // long legs or back make the figure taller than the height field
   stage.requestRender();

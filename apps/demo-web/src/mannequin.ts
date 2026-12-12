@@ -1,26 +1,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
-  ARM_PIVOT_INSET,
   NEUTRAL,
   armAngleRad,
-  armLength,
-  armSections,
-  buildLoft,
-  layoutY,
-  legOffsetX,
-  legSections,
-  neckSections,
-  shoulderHalfWidth,
   sleeveBand,
-  torsoSections,
   zoneBandsFor,
   zoneColorAt,
   type Band,
   type BodyParams,
   type LoftMesh,
 } from './bodyGeometry';
-import { buildShellHalf, buildSleeve, topFrame, type GarmentSpec, type ShellMesh, type TopFrame, type TubeMesh } from './garment';
+import { buildBodyModel, profileLoft, type BodyModel } from './bodyModel';
+import { buildShellEdges, buildShellHalf, buildSleeve, topFrame, type GarmentSpec, type ShellMesh, type TopFrame, type TubeMesh } from './garment';
 import { bakeTexture, type GarmentPhoto } from './garmentImage';
 
 export type ZoneVerdicts = Partial<Record<string, 'tight' | 'fit' | 'loose'>>;
@@ -54,6 +46,27 @@ function colorsFor(mesh: LoftMesh, heightCm: number, bands: readonly Band[], ver
   return out;
 }
 
+/** Cloth: rough, with a soft sheen where it turns away from the light; its inside is darker than its outside. */
+function clothMaterial(params: THREE.MeshPhysicalMaterialParameters): THREE.MeshPhysicalMaterial {
+  const material = new THREE.MeshPhysicalMaterial({
+    roughness: 0.92,
+    metalness: 0,
+    sheen: 0.6,
+    sheenRoughness: 0.6,
+    sheenColor: new THREE.Color(0x9a9a9a),
+    side: THREE.DoubleSide,
+    ...params,
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      'gl_FragColor.rgb *= gl_FrontFacing ? 1.0 : 0.62;\n#include <dithering_fragment>',
+    );
+  };
+  material.customProgramCacheKey = () => 'cloth-darker-inside';
+  return material;
+}
+
 function shellGeometry(mesh: ShellMesh): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
@@ -71,12 +84,6 @@ function tubeGeometry(mesh: TubeMesh): THREE.BufferGeometry {
   return g;
 }
 
-function ellipsoid(rx: number, ry: number, rz: number, material: THREE.Material): THREE.Mesh {
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), material);
-  mesh.scale.set(rx, ry, rz);
-  return mesh;
-}
-
 /**
  * Placeholder lofted mannequin. Rebuilds its geometry whenever the body parameters change (a few thousand
  * vertices: cheap) and recolours zones from fit verdicts.
@@ -84,11 +91,17 @@ function ellipsoid(rx: number, ry: number, rz: number, material: THREE.Material)
 export class Mannequin {
   readonly group = new THREE.Group();
   private readonly parts = new THREE.Group();
+  // a matte, slightly soft finish: it shows the shape without competing with the garment
   private readonly plain = new THREE.MeshStandardMaterial({
     color: new THREE.Color(NEUTRAL[0], NEUTRAL[1], NEUTRAL[2]),
-    roughness: 0.75,
+    roughness: 0.82,
+    metalness: 0,
   });
-  private readonly zoned = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+  private readonly zoned = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.82,
+    metalness: 0,
+  });
   private params: BodyParams | null = null;
   private verdicts: ZoneVerdicts = {};
   private garment: GarmentInput | null = null;
@@ -148,21 +161,18 @@ export class Mannequin {
   }
 
   /** The garment's shell and its sleeves. The shell's panels are wrapped with the photos, the sleeves are plain. */
-  private addGarment(p: BodyParams, g: GarmentInput, arms: THREE.Group[]): void {
-    const frame = topFrame(p, g.spec);
+  private addGarment(p: BodyParams, g: GarmentInput, arms: THREE.Group[], model: BodyModel): void {
+    const frame = topFrame(p, g.spec, model);
     const used = new Set<string>();
-    const panels: Array<[ShellMesh, GarmentPhoto]> = [
-      [buildShellHalf(frame, 'front'), g.front],
-      [buildShellHalf(frame, 'back'), g.back],
+    const panels: Array<[ShellMesh, ShellMesh, GarmentPhoto]> = [
+      [buildShellHalf(frame, 'front'), buildShellEdges(frame, 'front'), g.front],
+      [buildShellHalf(frame, 'back'), buildShellEdges(frame, 'back'), g.back],
     ];
-    for (const [mesh, photo] of panels) {
-      const material = new THREE.MeshStandardMaterial({
-        map: this.panelTexture(photo, frame, used),
-        roughness: 0.9,
-        side: THREE.DoubleSide,
-      });
+    for (const [mesh, edges, photo] of panels) {
+      const material = clothMaterial({ map: this.panelTexture(photo, frame, used) });
       this.garmentMaterials.push(material);
       this.parts.add(new THREE.Mesh(shellGeometry(mesh), material));
+      this.parts.add(new THREE.Mesh(shellGeometry(edges), material)); // the hem's and the neckline's thickness
     }
     for (const [key, texture] of this.textures) {
       if (!used.has(key)) {
@@ -171,13 +181,11 @@ export class Mannequin {
       }
     }
 
-    const sleeveMaterial = new THREE.MeshStandardMaterial({
+    const sleeveMaterial = clothMaterial({
       color: new THREE.Color().setRGB(g.front.color[0], g.front.color[1], g.front.color[2], THREE.SRGBColorSpace),
-      roughness: 0.9,
-      side: THREE.DoubleSide,
     });
     this.garmentMaterials.push(sleeveMaterial);
-    const sleeveGeometry = tubeGeometry(buildSleeve(p, g.spec));
+    const sleeveGeometry = tubeGeometry(buildSleeve(p, g.spec, model));
     for (const arm of arms) {
       // arms share nothing but the geometry, which `clear` disposes through the first mesh that uses it
       arm.add(new THREE.Mesh(sleeveGeometry, sleeveMaterial));
@@ -190,52 +198,38 @@ export class Mannequin {
 
     const H = p.heightCm;
     const bands = zoneBandsFor(p); // follow the body when leg / back length stretch it
+    const model = buildBodyModel(p);
 
-    // torso (coloured by chest / waist / hip / shoulder)
-    const torso = buildLoft(torsoSections(p));
+    // torso, neck included (coloured by chest / waist / hip / shoulder)
+    const torso = profileLoft(model.torso);
     this.parts.add(new THREE.Mesh(toGeometry(torso, colorsFor(torso, H, bands.torso, this.verdicts)), this.zoned));
 
-    // legs (coloured by thigh), plus feet
-    const legMesh = buildLoft(legSections(p));
-    const legColors = colorsFor(legMesh, H, bands.leg, this.verdicts);
-    const offset = legOffsetX(p);
-    for (const side of [-1, 1]) {
-      const leg = new THREE.Mesh(toGeometry(legMesh, legColors), this.zoned);
-      leg.position.x = side * offset;
-      this.parts.add(leg);
-
-      const foot = ellipsoid(4.2, 2.6, 10, this.plain);
-      foot.position.set(side * offset, 2.4, 4.5);
-      this.parts.add(foot);
+    // legs, feet included (coloured by thigh)
+    for (const rings of [model.legL, model.legR]) {
+      const legMesh = profileLoft(rings);
+      this.parts.add(new THREE.Mesh(toGeometry(legMesh, colorsFor(legMesh, H, bands.leg, this.verdicts)), this.zoned));
     }
 
-    // neck + head
-    this.parts.add(new THREE.Mesh(toGeometry(buildLoft(neckSections(p))), this.plain));
-    const head = ellipsoid(0.045 * H, 0.065 * H, 0.0575 * H, this.plain);
-    head.position.set(0, layoutY(p, 0.935), 0.004 * H);
-    this.parts.add(head);
+    // head
+    this.parts.add(new THREE.Mesh(toGeometry(profileLoft(model.head.rings)), this.plain));
 
-    // arms swing out from the shoulder pivot (coloured by sleeve)
-    const armMesh = buildLoft(armSections(p));
-    const armColors = colorsFor(armMesh, H, [sleeveBand(p)], this.verdicts);
-    const pivotX = shoulderHalfWidth(p) - ARM_PIVOT_INSET;
-    const pivotY = layoutY(p, 0.805);
+    // arms, hands included, swing out from the shoulder pivot (coloured by sleeve)
     const angle = armAngleRad(p);
-    const forearmReach = armLength(p);
     const arms: THREE.Group[] = [];
-    for (const side of [-1, 1]) {
+    for (const [rings, side] of [
+      [model.armL, 1],
+      [model.armR, -1],
+    ] as const) {
+      const armMesh = profileLoft(rings);
       const arm = new THREE.Group();
-      arm.position.set(side * pivotX, pivotY, 0);
+      arm.position.set(side * model.pivot.x, model.pivot.y, model.pivot.z);
       arm.rotation.z = side * angle;
-      arm.add(new THREE.Mesh(toGeometry(armMesh, armColors), this.zoned));
-      const hand = ellipsoid(2.6, 5.2, 1.9, this.plain);
-      hand.position.y = -forearmReach - 4;
-      arm.add(hand);
+      arm.add(new THREE.Mesh(toGeometry(armMesh, colorsFor(armMesh, H, [sleeveBand(p)], this.verdicts)), this.zoned));
       this.parts.add(arm);
       arms.push(arm);
     }
 
-    if (this.garment) this.addGarment(p, this.garment, arms);
+    if (this.garment) this.addGarment(p, this.garment, arms, model);
   }
 }
 
@@ -261,8 +255,14 @@ export class Stage {
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.setAttribute('aria-label', '3D mannequin');
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xb9b4ab, 1.5));
-    const key = new THREE.DirectionalLight(0xffffff, 2.2);
+    // a soft studio environment: it is what the glossy mannequin reflects (and it lights the garment a little)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.4;
+    pmrem.dispose();
+
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8f8a82, 0.35));
+    const key = new THREE.DirectionalLight(0xffffff, 1.7);
     key.position.set(2, 3, 4);
     this.scene.add(key);
     const rim = new THREE.DirectionalLight(0xffffff, 0.8);
@@ -303,6 +303,26 @@ export class Stage {
     this.controls.target.copy(target);
     this.controls.update();
     this.framedHeight = heightCm;
+    this.requestRender();
+  }
+
+  /**
+   * Put the camera on a given side of the figure, aimed at a given height (a fraction of the framed height).
+   * azimuth: 0 = in front, 90 = the figure's left side, 180 = behind. distance: metres from the aim point.
+   */
+  setView(azimuthDeg: number, options: { aim?: number; distance?: number; elevationDeg?: number } = {}): void {
+    const h = this.framedHeight * CM;
+    const aim = (options.aim ?? 0.5) * h;
+    const distance = options.distance ?? h * 1.9 + 0.5;
+    const az = (azimuthDeg * Math.PI) / 180;
+    const el = ((options.elevationDeg ?? 8) * Math.PI) / 180;
+    this.controls.target.set(0, aim, 0);
+    this.camera.position.set(
+      distance * Math.cos(el) * Math.sin(az),
+      aim + distance * Math.sin(el),
+      distance * Math.cos(el) * Math.cos(az),
+    );
+    this.controls.update();
     this.requestRender();
   }
 

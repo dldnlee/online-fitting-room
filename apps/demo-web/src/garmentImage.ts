@@ -150,10 +150,10 @@ export function sampleGarmentCanvas(side: 'front' | 'back', style: SampleStyle):
   sleeve(1);
 
   // body: collar top at y = 60, hem at y = 680
+  // (no outline here: the body's side edges are the shell's side seams, and a drawn line would show as a stripe there)
   ctx.beginPath();
   ctx.rect(150, 60, 300, 620);
   ctx.fill();
-  outline();
 
   ctx.fillStyle = style.accent;
   ctx.fillRect(150, 646, 300, 34); // hem band
