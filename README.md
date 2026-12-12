@@ -34,7 +34,43 @@ npm test          # engine + API + demo geometry tests
 npm run typecheck
 ```
 
-Config: `PORT` and `CORS_ORIGIN` (comma-separated) for the API; `API_URL` (dev proxy target) or `VITE_API_BASE` for the web app.
+Config: `PORT` and `CORS_ORIGIN` (comma-separated) for the API; `API_URL` (dev proxy target) or `VITE_API_BASE` for the web app. API keys and rate limits are configured as described in [API keys and rate limits](#api-keys-and-rate-limits).
+
+## API keys and rate limits
+
+**Authentication is off unless you set `API_KEYS`.** That keeps local development and the demo working with no setup, but it means anyone who can reach the port can call the API. The server prints `Authentication: OFF` at startup as a reminder. Set keys before exposing it.
+
+```bash
+# generate a key (24-128 characters of A-Z a-z 0-9 . _ ~ -)
+node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+
+API_KEYS="acme=<key1>,demo-site=<key2>" npm run dev:api
+curl -s localhost:8787/v1/body/estimate -H "authorization: Bearer <key1>" \
+  -H 'content-type: application/json' -d '{"heightCm":165,"weightKg":58}'
+```
+
+- **Sending a key:** `Authorization: Bearer <key>` or `X-API-Key: <key>`. If an `Authorization` header is present it is the only one read.
+- **What needs one:** `/v1/fit` and `/v1/body/estimate`. `/health` and `/v1/samples` (invented demo charts) stay open. A missing or wrong key gets `401` with `WWW-Authenticate: Bearer`.
+- **Bad configuration stops the server** (too-short key, duplicate name, non-numeric limit) instead of starting open or half-protected. Error messages never contain a key.
+- Keys are compared as SHA-256 digests in constant time. They live only in the environment: nothing is stored, logged or echoed.
+
+Rate limiting is on by default, per client, in a fixed one-minute window. A client is the API key when a valid one is sent, otherwise the caller's IP address (a wrong key counts against the address, so guessing keys is throttled and cannot lock a real key out).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RATE_LIMIT_PER_MIN` | 1200 | requests/min per IP, for callers without a valid key |
+| `RATE_LIMIT_KEY_PER_MIN` | 6000 | requests/min per API key |
+| `RATE_LIMIT` | on | `off` disables limiting |
+| `TRUST_PROXY` | `false` | `true` reads the client address from the **last** `X-Forwarded-For` entry |
+
+Responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds); a blocked request gets `429` with `Retry-After`. The defaults are generous because the demo sends a request per slider tick.
+
+Know the limits of this version:
+
+- Counters are **in memory, per process**. With N instances behind a load balancer a client can make up to N times the limit; use a shared store (e.g. Redis) before relying on exact limits.
+- Set `TRUST_PROXY=true` only behind exactly one proxy you control that appends the client address. Otherwise a client could choose its own address. Behind a proxy without it, every caller shares the proxy's address and one bucket.
+- A key in a browser app is visible to every visitor. The demo therefore runs **without** a key; do not put a key in `apps/demo-web`. Browser integrations need a server-side proxy or per-origin controls, which is not built yet.
+- There are no per-key quotas, key rotation or revocation without a restart, and no audit log yet.
 
 ## API example
 
@@ -81,7 +117,7 @@ These parts are **placeholders and not validated**; responses carry `easeTable.v
 - **Height/weight → body estimator** (`body.ts`): a rough linear heuristic, not fitted to data. The plan names 사이즈코리아 data, whose usage terms are still unchecked. Shoulder, arm, back and leg length are plain proportions of height.
 - **Mannequin** (`apps/demo-web/src/bodyGeometry.ts`): lofted ellipse cross-sections, a stand-in for a calibrated Blender/glTF morph-target model. Slider values map exactly to circumference at the chest/waist/hip/thigh rings, to the width of the shoulder ring, to the arm length, and to the waist-to-ankle and neck-to-waist distances (all tested), but the body shape itself is crude. A longer back or leg makes the figure taller than the height field (head and neck are just shifted). Garment length has no colour band, and leg length only changes a verdict for bottoms, since tops compare their length with back length.
 - Sample products/size charts are invented. Not modelled: sleeve length of short-sleeved garments, dress length, crotch rise, hem width, and anything beyond the zones above.
-- The API has no authentication or rate limiting (the enterprise plan needs API keys, SLA, audit logs).
+- API keys and rate limiting exist (see above) but are a first version: static keys from the environment, in-memory counters, no key management, SLA or audit logs, which the enterprise plan calls for. Authentication is off by default.
 
 ## Next
 

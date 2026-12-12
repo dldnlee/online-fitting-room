@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { getConnInfo } from '@hono/node-server/conninfo';
+import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import type { ZodType } from 'zod';
@@ -11,6 +12,8 @@ import {
   type BodyMeasurements,
   type SizeChart,
 } from '@fitting-room/fit-engine';
+import { createAuthenticator, extractApiKey, type ApiKeyConfig } from './auth';
+import { DEFAULT_RATE_LIMITS, RateLimiter, type RateLimitOptions } from './rateLimit';
 import { estimateSchema, fitRequestSchema } from './schemas';
 
 export interface AppOptions {
@@ -18,6 +21,35 @@ export interface AppOptions {
   corsOrigin?: string | string[];
   /** Max request body size in bytes. */
   maxBodyBytes?: number;
+  /**
+   * API keys. When given, /v1/fit and /v1/body/estimate need `Authorization: Bearer <key>` (or `X-API-Key`).
+   * When empty or omitted, authentication is OFF and the API is open: fine for local development only.
+   */
+  apiKeys?: readonly ApiKeyConfig[];
+  /** Per-client request limits (on by default, with generous limits). `false` turns them off. */
+  rateLimit?: RateLimitOptions | false;
+  /**
+   * Take the client address from the last X-Forwarded-For entry instead of the socket. Only set this behind
+   * exactly one proxy you control that appends to the header; otherwise clients could pick their own address.
+   */
+  trustProxy?: boolean;
+  /** Clock in ms, for tests. */
+  now?: () => number;
+}
+
+/** Routes that stay open when API keys are configured (the demo's invented sample charts). */
+const PUBLIC_V1_PATHS = new Set(['/v1/samples']);
+
+function clientAddress(c: Context, trustProxy: boolean): string {
+  if (trustProxy) {
+    const forwarded = c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim();
+    if (forwarded) return forwarded.slice(0, 64);
+  }
+  try {
+    return getConnInfo(c).remote.address ?? 'unknown';
+  } catch {
+    return 'unknown'; // no socket (e.g. app.request() in tests)
+  }
 }
 
 class ApiError extends Error {
@@ -53,14 +85,66 @@ async function readJson<T>(req: Request, schema: ZodType<T>): Promise<T> {
 export function createApp(options: AppOptions = {}): Hono {
   const app = new Hono();
   const maxBodyBytes = options.maxBodyBytes ?? 100 * 1024;
+  const authenticate = options.apiKeys && options.apiKeys.length > 0 ? createAuthenticator(options.apiKeys) : null;
+  const trustProxy = options.trustProxy ?? false;
 
-  app.use('*', cors({ origin: options.corsOrigin ?? '*', allowMethods: ['GET', 'POST', 'OPTIONS'] }));
+  // Field by field with `??`: a spread would let an explicit `undefined` wipe out a default and block everyone.
+  const rl = options.rateLimit || {};
+  const limits = {
+    windowMs: rl.windowMs ?? DEFAULT_RATE_LIMITS.windowMs,
+    anonymous: rl.anonymous ?? DEFAULT_RATE_LIMITS.anonymous,
+    authenticated: rl.authenticated ?? DEFAULT_RATE_LIMITS.authenticated,
+    maxClients: rl.maxClients ?? DEFAULT_RATE_LIMITS.maxClients,
+  };
+  const limiter =
+    options.rateLimit === false ? null : new RateLimiter(limits.windowMs, limits.maxClients, options.now ?? Date.now);
+
+  app.use(
+    '*',
+    cors({
+      origin: options.corsOrigin ?? '*',
+      allowMethods: ['GET', 'POST', 'OPTIONS'],
+      exposeHeaders: ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset', 'Retry-After'],
+    }),
+  );
 
   // Report how long the handler took. The plan's design target for /v1/fit is <= 200 ms.
   app.use('*', async (c, next) => {
     const start = performance.now();
     await next();
     c.header('X-Response-Time', `${(performance.now() - start).toFixed(2)}ms`);
+  });
+
+  // Who is calling, how often, and are they allowed? Runs before the body limit so a rejected caller never
+  // makes the server read its body.
+  app.use('/v1/*', async (c, next) => {
+    const owner = authenticate ? authenticate(extractApiKey(c.req.raw.headers)) : null;
+    // A valid key is counted per key; everyone else per address, including callers that sent a wrong key,
+    // so guessing keys is throttled like any other traffic.
+    const clientId = owner !== null ? `key:${owner}` : `ip:${clientAddress(c, trustProxy)}`;
+
+    if (limiter) {
+      const decision = limiter.hit(clientId, owner !== null ? limits.authenticated : limits.anonymous);
+      c.header('RateLimit-Limit', String(decision.limit));
+      c.header('RateLimit-Remaining', String(decision.remaining));
+      c.header('RateLimit-Reset', String(decision.resetSeconds));
+      if (!decision.allowed) {
+        c.header('Retry-After', String(decision.resetSeconds));
+        return c.json(
+          { error: { code: 'RATE_LIMITED', message: `Too many requests. Retry in ${decision.resetSeconds}s` } },
+          429,
+        );
+      }
+    }
+
+    if (authenticate && owner === null && !PUBLIC_V1_PATHS.has(c.req.path)) {
+      c.header('WWW-Authenticate', 'Bearer');
+      return c.json(
+        { error: { code: 'UNAUTHORIZED', message: 'A valid API key is required: Authorization: Bearer <key> or X-API-Key' } },
+        401,
+      );
+    }
+    await next();
   });
 
   app.use(
