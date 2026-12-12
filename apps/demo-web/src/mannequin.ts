@@ -2,15 +2,18 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   NEUTRAL,
-  ZONE_BANDS,
   armAngleRad,
+  armLength,
   armSections,
   buildLoft,
+  layoutY,
   legOffsetX,
   legSections,
   neckSections,
   shoulderHalfWidth,
+  sleeveBand,
   torsoSections,
+  zoneBandsFor,
   zoneColorAt,
   type Band,
   type BodyParams,
@@ -95,14 +98,15 @@ export class Mannequin {
     this.clear();
 
     const H = p.heightCm;
+    const bands = zoneBandsFor(p); // follow the body when leg / back length stretch it
 
-    // torso (coloured by chest / waist / hip)
+    // torso (coloured by chest / waist / hip / shoulder)
     const torso = buildLoft(torsoSections(p));
-    this.parts.add(new THREE.Mesh(toGeometry(torso, colorsFor(torso, H, ZONE_BANDS.torso, this.verdicts)), this.zoned));
+    this.parts.add(new THREE.Mesh(toGeometry(torso, colorsFor(torso, H, bands.torso, this.verdicts)), this.zoned));
 
     // legs (coloured by thigh), plus feet
     const legMesh = buildLoft(legSections(p));
-    const legColors = colorsFor(legMesh, H, ZONE_BANDS.leg, this.verdicts);
+    const legColors = colorsFor(legMesh, H, bands.leg, this.verdicts);
     const offset = legOffsetX(p);
     for (const side of [-1, 1]) {
       const leg = new THREE.Mesh(toGeometry(legMesh, legColors), this.zoned);
@@ -117,20 +121,21 @@ export class Mannequin {
     // neck + head
     this.parts.add(new THREE.Mesh(toGeometry(buildLoft(neckSections(p))), this.plain));
     const head = ellipsoid(0.045 * H, 0.065 * H, 0.0575 * H, this.plain);
-    head.position.set(0, 0.935 * H, 0.004 * H);
+    head.position.set(0, layoutY(p, 0.935), 0.004 * H);
     this.parts.add(head);
 
-    // arms swing out from the shoulder pivot
+    // arms swing out from the shoulder pivot (coloured by sleeve)
     const armMesh = buildLoft(armSections(p));
+    const armColors = colorsFor(armMesh, H, [sleeveBand(p)], this.verdicts);
     const pivotX = shoulderHalfWidth(p) - 2.5;
-    const pivotY = 0.805 * H;
+    const pivotY = layoutY(p, 0.805);
     const angle = armAngleRad(p);
-    const forearmReach = 0.335 * H;
+    const forearmReach = armLength(p);
     for (const side of [-1, 1]) {
       const arm = new THREE.Group();
       arm.position.set(side * pivotX, pivotY, 0);
       arm.rotation.z = side * angle;
-      arm.add(new THREE.Mesh(toGeometry(armMesh), this.plain));
+      arm.add(new THREE.Mesh(toGeometry(armMesh, armColors), this.zoned));
       const hand = ellipsoid(2.6, 5.2, 1.9, this.plain);
       hand.position.y = -forearmReach - 4;
       arm.add(hand);
@@ -204,6 +209,14 @@ export class Stage {
     this.controls.update();
     this.framedHeight = heightCm;
     this.requestRender();
+  }
+
+  /**
+   * Zoom out if a figure of this height would no longer fit the frame. Never zooms in: that would make every
+   * slider drag change the zoom, and `frame()` already resets the view when the height itself changes.
+   */
+  ensureFits(heightCm: number): void {
+    if (heightCm > this.framedHeight + 0.5) this.frame(heightCm);
   }
 
   requestRender(): void {

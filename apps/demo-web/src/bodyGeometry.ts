@@ -15,6 +15,14 @@ export interface BodyParams {
   waist: number;
   hip: number;
   thigh: number;
+  /** Shoulder width, cm: the width of the shoulder ring. Default: derived from the chest. */
+  shoulder?: number;
+  /** Arm length, cm: shoulder pivot to wrist. Default: 0.335 x height. */
+  sleeve?: number;
+  /** Back length, cm: base of the neck to the waist. Default: the layout's own proportion of height. */
+  backLength?: number;
+  /** Leg length, cm: waist to ankle. Default: the layout's own proportion of height. */
+  legLength?: number;
 }
 
 /** One cross-section: girth (cm) and width:depth aspect ratio of the ellipse. */
@@ -121,18 +129,59 @@ export const H = {
   ankle: 0.06,
 } as const;
 
-/** The zone each slider controls, as a centre height (fraction of H) and spread, for colouring. */
+/**
+ * Cm height of a layout landmark `f` (a fraction of body height, see H), after stretching the body to the
+ * requested leg and back length. Piecewise linear and monotonic:
+ *   floor..ankle   unchanged (feet)
+ *   ankle..waist   stretched to `legLength`
+ *   waist..neck    stretched to `backLength`
+ *   above the neck moved up or down as a rigid piece (head and neck keep their size)
+ * With neither length given this is exactly `f * heightCm`. A longer leg or back makes the figure taller than
+ * `heightCm`, like the girth sliders it is a measurement, not a proportion of height.
+ */
+export function layoutY(p: BodyParams, f: number): number {
+  const L = p.heightCm;
+  if (p.legLength === undefined && p.backLength === undefined) return f * L;
+  const legLen = p.legLength ?? (H.waist - H.ankle) * L;
+  const backLen = p.backLength ?? (H.neckBase - H.waist) * L;
+  const waistY = H.ankle * L + legLen;
+  const neckY = waistY + backLen;
+  if (f <= H.ankle) return f * L;
+  if (f <= H.waist) return H.ankle * L + ((f - H.ankle) / (H.waist - H.ankle)) * legLen;
+  if (f <= H.neckBase) return waistY + ((f - H.waist) / (H.neckBase - H.waist)) * backLen;
+  return neckY + (f - H.neckBase) * L;
+}
+
+/** Top of the head, cm: equals `heightCm` unless a leg or back length stretches the body (see layoutY). */
+export function figureTop(p: BodyParams): number {
+  return layoutY(p, 0.935) + 0.065 * p.heightCm; // the head is an ellipsoid with half-height 0.065 x height
+}
+
+/**
+ * The zone each slider controls, as a centre height (fraction of H) and spread, for colouring.
+ * Garment length has no band: the mannequin has no hem to colour (back and leg length are not modelled).
+ */
 export const ZONE_BANDS = {
   torso: [
     { zone: 'chest', center: H.chest, sigma: 0.045 },
     { zone: 'waist', center: H.waist, sigma: 0.035 },
     { zone: 'hip', center: H.hip, sigma: 0.04 },
+    { zone: 'shoulder', center: H.shoulder, sigma: 0.025 },
   ],
   leg: [{ zone: 'thigh', center: 0.42, sigma: 0.07 }],
 } as const;
 
+const SHOULDER_ASPECT = 2.4;
+
+/** Girth of the shoulder ring. With an explicit shoulder width, that width is the ring's full width. */
+function shoulderGirth(p: BodyParams): number {
+  if (p.shoulder === undefined) return p.chest * 1.02 + 4;
+  const halfWidth = p.shoulder / 2;
+  return ellipsePerimeter(halfWidth, halfWidth / SHOULDER_ASPECT);
+}
+
 export function torsoSections(p: BodyParams): Section[] {
-  const y = (f: number): number => f * p.heightCm;
+  const y = (f: number): number => layoutY(p, f);
   return [
     { y: y(0.455), girth: p.hip * 0.8, aspect: 1.3 },
     { y: y(H.crotch), girth: p.hip * 0.97, aspect: 1.35 },
@@ -140,21 +189,21 @@ export function torsoSections(p: BodyParams): Section[] {
     { y: y(H.waist), girth: p.waist, aspect: 1.3 },
     { y: y(H.underbust), girth: p.chest * 0.94, aspect: 1.4 },
     { y: y(H.chest), girth: p.chest, aspect: 1.4 },
-    { y: y(H.shoulder), girth: p.chest * 1.02 + 4, aspect: 2.4 },
+    { y: y(H.shoulder), girth: shoulderGirth(p), aspect: SHOULDER_ASPECT },
     { y: y(H.neckBase), girth: p.chest * 0.44, aspect: 1.15 },
   ];
 }
 
 export function neckSections(p: BodyParams): Section[] {
   return [
-    { y: p.heightCm * 0.83, girth: p.chest * 0.42, aspect: 1.1 },
-    { y: p.heightCm * H.neckTop, girth: p.chest * 0.38, aspect: 1.1 },
+    { y: layoutY(p, 0.83), girth: p.chest * 0.42, aspect: 1.1 },
+    { y: layoutY(p, H.neckTop), girth: p.chest * 0.38, aspect: 1.1 },
   ];
 }
 
 /** One leg, centred on its own axis (x = 0); position it with legOffsetX(). */
 export function legSections(p: BodyParams): Section[] {
-  const y = (f: number): number => f * p.heightCm;
+  const y = (f: number): number => layoutY(p, f);
   return [
     { y: y(0.045), girth: p.thigh * 0.4, aspect: 1.0 },
     { y: y(H.ankle), girth: p.thigh * 0.42, aspect: 1.0 },
@@ -168,21 +217,36 @@ export function legSections(p: BodyParams): Section[] {
   ];
 }
 
+const DEFAULT_ARM_FRACTION = 0.335;
+
+/** Distance from the shoulder pivot to the wrist, cm. */
+export function armLength(p: BodyParams): number {
+  return p.sleeve ?? DEFAULT_ARM_FRACTION * p.heightCm;
+}
+
 /** Arm hanging straight down from the shoulder pivot (y = 0 at the pivot, negative downwards). */
 export function armSections(p: BodyParams): Section[] {
   const L = p.heightCm;
+  // Stretch the arm lengthwise to the requested length; girths do not change. The wrist ends at -armLength.
+  const k = armLength(p) / (DEFAULT_ARM_FRACTION * L);
   return [
-    { y: -0.335 * L, girth: p.chest * 0.17, aspect: 1.0 },
-    { y: -0.22 * L, girth: p.chest * 0.27, aspect: 1.0 },
-    { y: -0.186 * L, girth: p.chest * 0.26, aspect: 1.0 },
-    { y: -0.09 * L, girth: p.chest * 0.31, aspect: 1.0 },
-    { y: 0.012 * L, girth: p.chest * 0.3, aspect: 1.0 },
+    { y: -0.335 * L * k, girth: p.chest * 0.17, aspect: 1.0 },
+    { y: -0.22 * L * k, girth: p.chest * 0.27, aspect: 1.0 },
+    { y: -0.186 * L * k, girth: p.chest * 0.26, aspect: 1.0 },
+    { y: -0.09 * L * k, girth: p.chest * 0.31, aspect: 1.0 },
+    { y: 0.012 * L * k, girth: p.chest * 0.3, aspect: 1.0 },
   ];
+}
+
+/** Colour band covering the whole arm, for the sleeve verdict (arm vertices use y relative to the pivot). */
+export function sleeveBand(p: BodyParams): { zone: string; center: number; sigma: number } {
+  const fraction = armLength(p) / p.heightCm;
+  return { zone: 'sleeve', center: -fraction / 2, sigma: fraction };
 }
 
 /** Half of the widest torso section (the shoulders), cm. */
 export function shoulderHalfWidth(p: BodyParams): number {
-  const s = torsoSections(p).find((sec) => sec.aspect === 2.4)!;
+  const s = torsoSections(p).find((sec) => sec.aspect === SHOULDER_ASPECT)!;
   return ellipseSemiAxes(s.girth, s.aspect).a;
 }
 
@@ -317,6 +381,23 @@ export interface Band {
   zone: string;
   center: number;
   sigma: number;
+}
+
+/**
+ * ZONE_BANDS moved to where the stretched body (see layoutY) actually has those zones: each centre follows its
+ * landmark and each spread is scaled by how much the body is stretched there. Identical to ZONE_BANDS when no
+ * leg or back length is given.
+ */
+export function zoneBandsFor(p: BodyParams): { torso: Band[]; leg: Band[] } {
+  if (p.legLength === undefined && p.backLength === undefined) {
+    return { torso: [...ZONE_BANDS.torso], leg: [...ZONE_BANDS.leg] }; // not stretched: exactly the base bands
+  }
+  const e = 0.01;
+  const warp = (b: Band): Band => {
+    const scale = (layoutY(p, b.center + e) - layoutY(p, b.center - e)) / (2 * e * p.heightCm);
+    return { zone: b.zone, center: layoutY(p, b.center) / p.heightCm, sigma: b.sigma * scale };
+  };
+  return { torso: ZONE_BANDS.torso.map(warp), leg: ZONE_BANDS.leg.map(warp) };
 }
 
 /**

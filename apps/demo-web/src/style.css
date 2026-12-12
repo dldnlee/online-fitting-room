@@ -52,7 +52,8 @@ input[type='number'], select { font: inherit; font-size: 14px; color: var(--ink)
 .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 
 .sliders { display: flex; flex-direction: column; gap: 10px; }
-.slider { display: grid; grid-template-columns: 56px 1fr 62px; align-items: center; gap: 10px; font-size: 13px; }
+.sliders .small-title { margin: 6px 0 -2px; color: var(--muted); }
+.slider { display: grid; grid-template-columns: 84px 1fr 62px; align-items: center; gap: 10px; font-size: 13px; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 input[type='range'] { width: 100%; accent-color: var(--accent); }
 

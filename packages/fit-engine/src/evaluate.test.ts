@@ -39,7 +39,24 @@ const dressChart: SizeChart = {
   ],
 };
 
+// A long-sleeved top with every linear zone. Chest is a flat width (x2); the rest are lengths as listed.
+const shirtChart: SizeChart = {
+  category: 'top',
+  stretch: 'none',
+  basis: 'flat',
+  sleeveStyle: 'long',
+  sizes: [
+    { label: 'S', chest: 49, shoulder: 40, sleeve: 55, length: 66 },
+    { label: 'M', chest: 52, shoulder: 42, sleeve: 57, length: 68 },
+    { label: 'L', chest: 55, shoulder: 44, sleeve: 59, length: 70 },
+  ],
+};
+// top / none: chest +6..+14, shoulder -1..+3, sleeve -3..+3, length (vs back length) +20..+32
+const shirtBody = { chest: 96, shoulder: 40, sleeve: 54, backLength: 40 };
+
 const size = (r: ReturnType<typeof evaluateFit>, label: string) => r.sizes.find((s) => s.label === label)!;
+const zoneOf = (r: ReturnType<typeof evaluateFit>, label: string, zone: string) =>
+  size(r, label).zones.find((z) => z.zone === zone)!;
 
 describe('flat -> girth conversion and ease', () => {
   it('doubles flat widths', () => {
@@ -275,7 +292,7 @@ describe('explanations', () => {
   });
 
   it('flags the ease table as placeholder data', () => {
-    expect(evaluateFit({ chest: 96 }, topChart).easeTable).toEqual({ version: 'placeholder-0.1', validated: false });
+    expect(evaluateFit({ chest: 96 }, topChart).easeTable).toEqual({ version: 'placeholder-0.2', validated: false });
   });
 });
 
@@ -302,6 +319,19 @@ describe('input validation', () => {
       () => evaluateFit({ chest: 96 }, { ...topChart, category: 'hat' as never }),
       'INVALID_CHART',
     ],
+    ['absurd shoulder width', () => evaluateFit({ chest: 96, shoulder: 200 }, shirtChart), 'INVALID_BODY'],
+    ['tiny leg length', () => evaluateFit({ waist: 74, legLength: 10 }, shirtChart), 'INVALID_BODY'],
+    ['NaN back length', () => evaluateFit({ chest: 96, backLength: NaN }, shirtChart), 'INVALID_BODY'],
+    [
+      'chart sleeve out of range',
+      () => evaluateFit({ chest: 96, sleeve: 54 }, { ...shirtChart, sizes: [{ label: 'M', chest: 52, sleeve: 500 }] }),
+      'INVALID_CHART',
+    ],
+    [
+      'zero chart length',
+      () => evaluateFit({ chest: 96, backLength: 40 }, { ...shirtChart, sizes: [{ label: 'M', chest: 52, length: 0 }] }),
+      'INVALID_CHART',
+    ],
   ];
   it.each(bad)('%s', (_name, run, code) => {
     expect(run).toThrowError(FitError);
@@ -321,13 +351,210 @@ describe('input validation', () => {
   });
 });
 
+describe('linear zones: shoulder, sleeve, length', () => {
+  it('compares listed lengths as they are (never doubled) against the matching body measurement', () => {
+    const r = evaluateFit(shirtBody, shirtChart);
+    expect(zoneOf(r, 'M', 'shoulder')).toMatchObject({
+      kind: 'linear',
+      bodyKey: 'shoulder',
+      bodyGirth: 40,
+      garmentGirth: 42,
+      ease: 2,
+      verdict: 'fit',
+    });
+    expect(zoneOf(r, 'M', 'sleeve')).toMatchObject({ kind: 'linear', bodyKey: 'sleeve', garmentGirth: 57, ease: 3, verdict: 'fit' });
+    // top length is compared with the back length
+    expect(zoneOf(r, 'M', 'length')).toMatchObject({ kind: 'linear', bodyKey: 'backLength', garmentGirth: 68, ease: 28, verdict: 'fit' });
+    expect(zoneOf(r, 'M', 'chest')).toMatchObject({ kind: 'girth', bodyKey: 'chest', garmentGirth: 104 });
+  });
+
+  it('is unaffected by basis, which only applies to girth zones', () => {
+    for (const basis of ['flat', 'girth'] as const) {
+      const r = evaluateFit(shirtBody, { ...shirtChart, basis });
+      expect(zoneOf(r, 'M', 'shoulder').garmentGirth).toBe(42);
+      expect(zoneOf(r, 'M', 'length').garmentGirth).toBe(68);
+    }
+  });
+
+  it('recommends the size that fits every zone, and ranks the others by weighted penalty', () => {
+    const r = evaluateFit(shirtBody, shirtChart);
+    expect(r.recommended).toBe('M');
+    expect(r.status).toBe('good');
+    expect(size(r, 'M').penalty).toBe(0);
+    // S: chest ease 2 -> tight by 4 -> 1.5 x 4 = 6; the linear zones all fit
+    expect(size(r, 'S').penalty).toBe(6);
+    // L: chest 14 fits; shoulder +4 -> loose by 1 (weight 0.8); sleeve +5 -> loose by 2 (weight 0.5)
+    expect(size(r, 'L').penalty).toBe(1.8);
+    expect(r.ranking).toEqual(['M', 'L', 'S']);
+  });
+
+  it('shoulder range is -1..+3, inclusive', () => {
+    const at = (shoulder: number) => zoneOf(evaluateFit({ chest: 96, shoulder }, shirtChart), 'M', 'shoulder');
+    expect(at(43)).toMatchObject({ ease: -1, verdict: 'fit' });
+    expect(at(39)).toMatchObject({ ease: 3, verdict: 'fit' });
+    expect(at(44)).toMatchObject({ ease: -2, verdict: 'tight', deviation: 1 });
+    expect(at(38.9)).toMatchObject({ ease: 3.1, verdict: 'loose', deviation: 0.1 });
+  });
+
+  describe('sleeve', () => {
+    it('is compared only for long-sleeved garments', () => {
+      const zones = (chart: SizeChart) => size(evaluateFit(shirtBody, chart), 'M').zones.map((z) => z.zone);
+      expect(zones(shirtChart)).toContain('sleeve');
+      expect(zones({ ...shirtChart, sleeveStyle: 'short' })).not.toContain('sleeve');
+      const { sleeveStyle: _omitted, ...noStyle } = shirtChart;
+      expect(zones(noStyle)).not.toContain('sleeve');
+    });
+
+    it('is skipped when the body has no arm length', () => {
+      const { sleeve: _omitted, ...body } = shirtBody;
+      expect(size(evaluateFit(body, shirtChart), 'M').zones.map((z) => z.zone)).not.toContain('sleeve');
+    });
+  });
+
+  describe('length', () => {
+    const jeans: SizeChart = {
+      category: 'bottom',
+      stretch: 'none',
+      basis: 'flat',
+      sizes: [
+        { label: 'S', waist: 36, hip: 49, thigh: 31, length: 98 },
+        { label: 'M', waist: 38, hip: 51, thigh: 32.5, length: 100 },
+        { label: 'L', waist: 40, hip: 53, thigh: 34, length: 102 },
+      ],
+    };
+
+    it('bottoms compare the garment length with the leg length, not the back length', () => {
+      const r = evaluateFit({ waist: 74, hip: 98, thigh: 56, legLength: 96, backLength: 40 }, jeans);
+      expect(zoneOf(r, 'M', 'length')).toMatchObject({ bodyKey: 'legLength', bodyGirth: 96, garmentGirth: 100, ease: 4, verdict: 'fit' });
+    });
+
+    it('bottom length range is -4..+6: a short leg makes the garment long, a tall one makes it short', () => {
+      const at = (legLength: number) => zoneOf(evaluateFit({ waist: 74, hip: 98, legLength }, jeans), 'M', 'length');
+      expect(at(106)).toMatchObject({ ease: -6, verdict: 'tight', deviation: 2 }); // pants too short
+      expect(at(104)).toMatchObject({ ease: -4, verdict: 'fit' });
+      expect(at(94)).toMatchObject({ ease: 6, verdict: 'fit' });
+      expect(at(90)).toMatchObject({ ease: 10, verdict: 'loose', deviation: 4 }); // pants too long
+    });
+
+    it('is skipped without the body measurement it needs', () => {
+      // a top needs backLength; legLength does not help
+      const r = evaluateFit({ chest: 96, legLength: 96 }, shirtChart);
+      expect(size(r, 'M').zones.map((z) => z.zone)).toEqual(['chest']);
+    });
+
+    it('has no rule for dresses: a listed length is ignored', () => {
+      const dress: SizeChart = { ...dressChart, sizes: dressChart.sizes.map((s) => ({ ...s, length: 90 })) };
+      const r = evaluateFit({ chest: 90, waist: 74, hip: 96, backLength: 40, legLength: 96 }, dress);
+      expect(size(r, 'M').zones.map((z) => z.zone)).toEqual(['chest', 'waist', 'hip']);
+    });
+
+    it('throws NO_COMPARABLE_ZONES when the chart only lists a length and the body has none', () => {
+      const lengthOnly: SizeChart = { ...topChart, sizes: [{ label: 'M', length: 68 }] };
+      expect(() => evaluateFit({ chest: 96 }, lengthOnly)).toThrowError(/No zone can be compared/);
+      expect(evaluateFit({ backLength: 40 }, lengthOnly).recommended).toBe('M');
+    });
+  });
+
+  describe('severe margins', () => {
+    it('sleeve is severe beyond 6 cm outside the range, not 4', () => {
+      // M sleeve 57; range +-3. Arm 49 -> ease 8 -> loose by 5; arm 46 -> ease 11 -> loose by 8.
+      const at = (sleeve: number) => zoneOf(evaluateFit({ chest: 96, sleeve }, shirtChart), 'M', 'sleeve');
+      expect(at(49)).toMatchObject({ verdict: 'loose', deviation: 5, severe: false });
+      expect(at(46)).toMatchObject({ verdict: 'loose', deviation: 8, severe: true });
+    });
+
+    it('length is severe beyond 12 cm outside the range', () => {
+      // M length 68; range +20..+32 over the back length. Back 30 -> 38 -> dev 6; back 20 -> 48 -> dev 16.
+      const at = (backLength: number) => zoneOf(evaluateFit({ chest: 96, backLength }, shirtChart), 'M', 'length');
+      expect(at(30)).toMatchObject({ verdict: 'loose', deviation: 6, severe: false });
+      expect(at(20)).toMatchObject({ verdict: 'loose', deviation: 16, severe: true });
+    });
+
+    it('shoulder keeps the default margin (4 cm)', () => {
+      const at = (shoulder: number) => zoneOf(evaluateFit({ chest: 96, shoulder }, shirtChart), 'M', 'shoulder');
+      expect(at(48)).toMatchObject({ verdict: 'tight', deviation: 5, severe: true });
+      expect(at(46)).toMatchObject({ verdict: 'tight', deviation: 3, severe: false });
+    });
+
+    it("a severely wrong linear zone makes the status 'poor' and drops the recommendation", () => {
+      const sleeveOnly: SizeChart = { ...shirtChart, sizes: [{ label: 'M', sleeve: 57 }] };
+      const r = evaluateFit({ sleeve: 46 }, sleeveOnly);
+      expect(r.status).toBe('poor');
+      expect(r.recommended).toBeNull();
+      expect(r.closest).toBe('M');
+    });
+  });
+
+  describe('explanations', () => {
+    it('ko: says only "적당" or how far off, in words that suit the zone', () => {
+      const r = evaluateFit({ chest: 96, shoulder: 44, sleeve: 50, backLength: 40 }, shirtChart);
+      // shoulder 42-44 = -2 (1 cm below the range), sleeve 57-50 = +7 (4 cm above), length 28 (fits)
+      expect(size(r, 'M').text).toBe('M: 가슴 여유 8cm(핏), 어깨 1cm 좁음, 소매 4cm 김, 총장 적당');
+      const short = evaluateFit({ chest: 96, sleeve: 62 }, shirtChart); // M 57 - 62 = -5 -> short by 2
+      expect(size(short, 'M').text).toContain('소매 2cm 짧음');
+      const wide = evaluateFit({ chest: 96, shoulder: 36 }, shirtChart); // M 42 - 36 = 6 -> wide by 3
+      expect(size(wide, 'M').text).toContain('어깨 3cm 넓음');
+    });
+
+    it('en: short/long and narrow/wide, never tight/loose, for lengths', () => {
+      const r = evaluateFit({ chest: 96, shoulder: 44, sleeve: 50, backLength: 40 }, shirtChart, { locale: 'en' });
+      expect(size(r, 'M').text).toBe('M: chest +8cm (fit), shoulder 1cm narrow, sleeve 4cm long, length OK');
+    });
+
+    it('poor: names the zone with a verdict that reads correctly', () => {
+      const sleeveOnly: SizeChart = { ...shirtChart, sizes: [{ label: 'M', sleeve: 57 }] };
+      const ko = evaluateFit({ sleeve: 46 }, sleeveOnly).explanation;
+      expect(ko).toContain('맞는 사이즈가 없어요');
+      expect(ko).toContain('소매 김 상태입니다');
+      expect(evaluateFit({ sleeve: 46 }, sleeveOnly, { locale: 'en' }).explanation).toContain('sleeve long');
+    });
+
+    it('poor: girth-only wording is unchanged', () => {
+      // chest 120 vs the largest size (116) -> tight by 10 cm
+      expect(evaluateFit({ chest: 120 }, topChart).explanation).toContain('가슴 타이트합니다');
+    });
+  });
+
+  it('girth-only results are identical whether or not linear measurements are supplied', () => {
+    // Zones are only added, never re-weighted: a chart without linear columns ignores them.
+    const withExtras = evaluateFit({ ...shirtBody, legLength: 96 }, topChart);
+    const plain = evaluateFit({ chest: 96 }, topChart);
+    expect(withExtras).toEqual(plain);
+  });
+});
+
 describe('sample products', () => {
+  const body = {
+    chest: 90,
+    waist: 74,
+    hip: 96,
+    thigh: 56,
+    shoulder: 40,
+    sleeve: 54,
+    backLength: 39,
+    legLength: 96,
+  };
+
   it('every sample chart evaluates for a representative body', () => {
-    const body = { chest: 90, waist: 74, hip: 96, thigh: 56 };
     for (const p of SAMPLE_PRODUCTS) {
       const r = evaluateFit(body, p.chart);
       expect(r.sizes.length).toBe(p.chart.sizes.length);
       expect(r.closest).toBeTruthy();
     }
+  });
+
+  it('every sample chart still evaluates when the body has girths only', () => {
+    for (const p of SAMPLE_PRODUCTS) {
+      expect(evaluateFit({ chest: 90, waist: 74, hip: 96, thigh: 56 }, p.chart).closest).toBeTruthy();
+    }
+  });
+
+  it('samples use the linear zones that suit them', () => {
+    const zonesOf = (id: string) =>
+      evaluateFit(body, SAMPLE_PRODUCTS.find((p) => p.id === id)!.chart).sizes[0]!.zones.map((z) => z.zone);
+    expect(zonesOf('basic-tee')).toEqual(['chest', 'shoulder', 'length']); // short sleeves: no sleeve
+    expect(zonesOf('classic-shirt')).toEqual(['chest', 'shoulder', 'sleeve', 'length']);
+    expect(zonesOf('wide-denim')).toEqual(['waist', 'hip', 'thigh', 'length']);
+    expect(zonesOf('knit-dress')).toEqual(['chest', 'waist', 'hip']);
   });
 });

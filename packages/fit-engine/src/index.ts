@@ -6,6 +6,10 @@ export {
   EASE_TABLE_VALIDATED,
   ZONE_WEIGHTS,
   SEVERE_MARGIN_CM,
+  SEVERE_MARGIN_BY_ZONE,
+  severeMarginFor,
+  LENGTH_BODY_KEY,
+  bodyKeyFor,
   TIGHT_PENALTY_FACTOR,
   LOOSE_PENALTY_FACTOR,
 } from './easeTable';

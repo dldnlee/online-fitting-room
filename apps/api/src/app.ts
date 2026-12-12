@@ -4,8 +4,8 @@ import { cors } from 'hono/cors';
 import type { ZodType } from 'zod';
 import {
   FitError,
+  BODY_KEYS,
   SAMPLE_PRODUCTS,
-  ZONES,
   estimateBody,
   evaluateFit,
   type BodyMeasurements,
@@ -93,10 +93,10 @@ export function createApp(options: AppOptions = {}): Hono {
       bodyModel = est.model;
     }
     let overridden = false;
-    for (const zone of ZONES) {
-      const v = req.body?.[zone];
+    for (const key of BODY_KEYS) {
+      const v = req.body?.[key];
       if (v !== undefined) {
-        body[zone] = v;
+        body[key] = v;
         overridden = true;
       }
     }

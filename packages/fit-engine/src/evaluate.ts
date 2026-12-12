@@ -3,18 +3,23 @@ import {
   EASE_TABLE_VALIDATED,
   EASE_TABLE_VERSION,
   LOOSE_PENALTY_FACTOR,
-  SEVERE_MARGIN_CM,
   TIGHT_PENALTY_FACTOR,
   ZONE_WEIGHTS,
+  bodyKeyFor,
+  severeMarginFor,
 } from './easeTable';
 import { headline, sizeText } from './messages';
 import {
+  BODY_KEYS,
   FitError,
   ZONES,
+  isLinearZone,
+  type BodyKey,
   type BodyMeasurements,
   type EvaluateOptions,
   type FitResult,
   type FitStatus,
+  type GirthZone,
   type Locale,
   type SizeChart,
   type SizeChartEntry,
@@ -24,22 +29,48 @@ import {
   type ZoneResult,
 } from './types';
 
-const MIN_GIRTH_CM = 20;
-const MAX_GIRTH_CM = 300;
+type Range = readonly [min: number, max: number];
+
+/** Girths (body, or a chart value after flat -> girth conversion) must fall in this range. */
+const GIRTH_RANGE: Range = [20, 300];
+
+/** Plausible range of each body measurement. Looser than the public API's own limits. */
+const BODY_RANGE: Record<BodyKey, Range> = {
+  chest: GIRTH_RANGE,
+  waist: GIRTH_RANGE,
+  hip: GIRTH_RANGE,
+  thigh: GIRTH_RANGE,
+  shoulder: [20, 80],
+  sleeve: [20, 120],
+  backLength: [20, 90],
+  legLength: [40, 160],
+};
+
+/** Plausible range of a garment's linear measurement as listed on a chart. */
+const GARMENT_LINEAR_RANGE = {
+  shoulder: [10, 100],
+  sleeve: [5, 130],
+  length: [10, 220],
+} as const satisfies Record<'shoulder' | 'sleeve' | 'length', Range>;
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-function assertGirth(value: unknown, what: string, code: 'INVALID_BODY' | 'INVALID_CHART'): asserts value is number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < MIN_GIRTH_CM || value > MAX_GIRTH_CM) {
-    throw new FitError(code, `${what} must be a number between ${MIN_GIRTH_CM} and ${MAX_GIRTH_CM} (got ${String(value)})`);
+function assertInRange(
+  value: unknown,
+  what: string,
+  code: 'INVALID_BODY' | 'INVALID_CHART',
+  [min, max]: Range,
+): asserts value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new FitError(code, `${what} must be a number between ${min} and ${max} (got ${String(value)})`);
   }
 }
 
 function validate(body: BodyMeasurements, chart: SizeChart): void {
-  for (const zone of ZONES) {
-    const v = body[zone];
-    if (v !== undefined) assertGirth(v, `body.${zone}`, 'INVALID_BODY');
+  for (const key of BODY_KEYS) {
+    const v = body[key];
+    if (v !== undefined) assertInRange(v, `body.${key}`, 'INVALID_BODY', BODY_RANGE[key]);
   }
   if (!Array.isArray(chart.sizes) || chart.sizes.length === 0) {
     throw new FitError('INVALID_CHART', 'chart.sizes must contain at least one size');
@@ -56,7 +87,7 @@ function validate(body: BodyMeasurements, chart: SizeChart): void {
     for (const zone of ZONES) {
       const v = size[zone];
       // Flat widths are well under the girth bounds, so only check finite/positive here;
-      // the girth bounds are applied after conversion in garmentGirth().
+      // the range is applied after conversion in garmentMeasure().
       if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v <= 0)) {
         throw new FitError('INVALID_CHART', `size "${size.label}".${zone} must be a positive number`);
       }
@@ -64,14 +95,19 @@ function validate(body: BodyMeasurements, chart: SizeChart): void {
   }
 }
 
-function basisFor(chart: SizeChart, zone: Zone): 'flat' | 'girth' {
+function basisFor(chart: SizeChart, zone: GirthZone): 'flat' | 'girth' {
   return chart.basisByZone?.[zone] ?? chart.basis ?? 'flat';
 }
 
-function garmentGirth(chart: SizeChart, size: SizeChartEntry, zone: Zone): number {
+/** The garment's measurement for a zone in cm: a girth (flat widths doubled) or, for linear zones, as listed. */
+function garmentMeasure(chart: SizeChart, size: SizeChartEntry, zone: Zone): number {
   const raw = size[zone] as number;
+  if (isLinearZone(zone)) {
+    assertInRange(raw, `size "${size.label}".${zone}`, 'INVALID_CHART', GARMENT_LINEAR_RANGE[zone]);
+    return raw;
+  }
   const girth = basisFor(chart, zone) === 'flat' ? raw * 2 : raw;
-  assertGirth(girth, `size "${size.label}".${zone} (as girth)`, 'INVALID_CHART');
+  assertInRange(girth, `size "${size.label}".${zone} (as girth)`, 'INVALID_CHART', GIRTH_RANGE);
   return girth;
 }
 
@@ -84,15 +120,22 @@ function overallOf(zones: ZoneResult[]): Verdict | 'mixed' {
   return 'fit';
 }
 
-/** Zones that can be compared for this body + chart: the category defines a rule, the body has it, every size has it. */
+/**
+ * Zones that can be compared for this body + chart: the category defines a rule, the body has the matching
+ * measurement, every size lists the zone, and (for sleeves) the garment is long-sleeved.
+ */
 export function comparableZones(body: BodyMeasurements, chart: SizeChart): Zone[] {
   const ranges = EASE_RANGES[chart.category]?.[chart.stretch];
   if (!ranges) {
     throw new FitError('INVALID_CHART', `unknown category/stretch: ${String(chart.category)}/${String(chart.stretch)}`);
   }
-  return ZONES.filter(
-    (z) => ranges[z] !== undefined && body[z] !== undefined && chart.sizes.every((s) => s[z] !== undefined),
-  );
+  return ZONES.filter((z) => {
+    if (ranges[z] === undefined) return false;
+    if (z === 'sleeve' && chart.sleeveStyle !== 'long') return false;
+    const key = bodyKeyFor(chart.category, z);
+    if (key === undefined || body[key] === undefined) return false;
+    return chart.sizes.every((s) => s[z] !== undefined);
+  });
 }
 
 function evaluateSize(
@@ -110,8 +153,9 @@ function evaluateSize(
   const results: ZoneResult[] = zones.map((zone) => {
     const range = ranges[zone]!;
     const weight = weights[zone] ?? 1;
-    const bodyGirth = body[zone]!;
-    const garment = garmentGirth(chart, size, zone);
+    const bodyKey = bodyKeyFor(chart.category, zone)!;
+    const bodyGirth = body[bodyKey]!;
+    const garment = garmentMeasure(chart, size, zone);
     const ease = round1(garment - bodyGirth);
 
     let verdict: Verdict = 'fit';
@@ -129,13 +173,15 @@ function evaluateSize(
 
     return {
       zone,
+      kind: isLinearZone(zone) ? 'linear' : 'girth',
+      bodyKey,
       bodyGirth,
       garmentGirth: garment,
       ease,
       verdict,
       range: { ...range },
       deviation,
-      severe: deviation > SEVERE_MARGIN_CM,
+      severe: deviation > severeMarginFor(zone),
     };
   });
 
@@ -153,8 +199,8 @@ function evaluateSize(
  * Compare a body against every size in a chart and recommend one.
  *
  * Pure and deterministic; no I/O. Zones are only compared when the category defines a rule for them,
- * the body supplies a value, and *every* size in the chart lists them (otherwise sizes would not be
- * comparable with each other).
+ * the body supplies the matching measurement, and *every* size in the chart lists them (otherwise sizes
+ * would not be comparable with each other). See `comparableZones`.
  */
 export function evaluateFit(body: BodyMeasurements, chart: SizeChart, options: EvaluateOptions = {}): FitResult {
   const locale = options.locale ?? 'ko';

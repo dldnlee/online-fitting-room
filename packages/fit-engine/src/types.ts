@@ -1,6 +1,33 @@
-/** Body/garment zones the engine can compare. All body values are girths in cm. */
-export const ZONES = ['chest', 'waist', 'hip', 'thigh'] as const;
+/** Zones measured around the body. Chart values may be flat widths (x2) or girths, see `Basis`. */
+export const GIRTH_ZONES = ['chest', 'waist', 'hip', 'thigh'] as const;
+export type GirthZone = (typeof GIRTH_ZONES)[number];
+
+/**
+ * Zones measured in a straight line (cm). Chart values are always used as listed: `Basis` does not apply.
+ * - shoulder: shoulder width, seam to seam on the garment / shoulder point to shoulder point on the body.
+ * - sleeve:   sleeve length, shoulder seam to cuff / shoulder point to wrist bone. Long sleeves only, see
+ *             `SizeChart.sleeveStyle`.
+ * - length:   garment length (총장). Compared with a body measurement that depends on the category, see
+ *             `LENGTH_BODY_KEY`.
+ */
+export const LINEAR_ZONES = ['shoulder', 'sleeve', 'length'] as const;
+export type LinearZone = (typeof LINEAR_ZONES)[number];
+
+/** Body/garment zones the engine can compare. */
+export const ZONES = [...GIRTH_ZONES, ...LINEAR_ZONES] as const;
 export type Zone = (typeof ZONES)[number];
+
+export const isLinearZone = (zone: Zone): zone is LinearZone => (LINEAR_ZONES as readonly string[]).includes(zone);
+
+/**
+ * Measurements a body can supply (cm). Girths, plus straight-line lengths:
+ * - shoulder:   shoulder width (어깨너비), shoulder point to shoulder point
+ * - sleeve:     arm length (팔길이), shoulder point to wrist bone
+ * - backLength: back neck point to natural waist (등길이)
+ * - legLength:  natural waist to ankle bone, outside of the leg (허리-발목)
+ */
+export const BODY_KEYS = [...GIRTH_ZONES, 'shoulder', 'sleeve', 'backLength', 'legLength'] as const;
+export type BodyKey = (typeof BODY_KEYS)[number];
 
 export const CATEGORIES = ['top', 'bottom', 'dress'] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -19,18 +46,23 @@ export type Basis = (typeof BASES)[number];
 export type Verdict = 'tight' | 'fit' | 'loose';
 export type Locale = 'ko' | 'en';
 
-/** Body girths in cm. Any zone may be omitted; omitted zones are simply not evaluated. */
-export type BodyMeasurements = Partial<Record<Zone, number>>;
+/** Body measurements in cm. Any may be omitted; zones that need an omitted measurement are simply not evaluated. */
+export type BodyMeasurements = Partial<Record<BodyKey, number>>;
 
 export type SizeChartEntry = { label: string } & Partial<Record<Zone, number>>;
+
+/** Sleeve type of the garment. The `sleeve` zone is compared for 'long' only; short sleeves are a style choice. */
+export type SleeveStyle = 'short' | 'long';
 
 export interface SizeChart {
   category: Category;
   stretch: Stretch;
-  /** Default basis for every zone in `sizes`. Defaults to 'flat'. */
+  /** Default basis for every girth zone in `sizes`. Defaults to 'flat'. Linear zones are never doubled. */
   basis?: Basis;
-  /** Per-zone override, e.g. waist listed as girth while the rest is flat. */
-  basisByZone?: Partial<Record<Zone, Basis>>;
+  /** Per-zone override for girth zones, e.g. waist listed as girth while the rest is flat. */
+  basisByZone?: Partial<Record<GirthZone, Basis>>;
+  /** Required to be 'long' for the `sleeve` zone to be compared. */
+  sleeveStyle?: SleeveStyle;
   /** In chart order, smallest to largest. Order is used as a final tie-break. */
   sizes: SizeChartEntry[];
 }
@@ -44,10 +76,20 @@ export interface EaseRange {
 
 export interface ZoneResult {
   zone: Zone;
+  /** 'girth' = measured around the body; 'linear' = straight-line length (shoulder, sleeve, length). */
+  kind: 'girth' | 'linear';
+  /** Which body measurement was compared (differs from `zone` for `length`: backLength / legLength). */
+  bodyKey: BodyKey;
+  /** Body measurement in cm. A girth for girth zones, a length for linear zones (name kept for API compatibility). */
   bodyGirth: number;
+  /** Garment measurement in cm. A girth for girth zones, a length for linear zones. */
   garmentGirth: number;
-  /** garmentGirth - bodyGirth, rounded to 0.1 cm. Negative = garment smaller than body. */
+  /** garmentGirth - bodyGirth, rounded to 0.1 cm. Negative = garment smaller/shorter than body. */
   ease: number;
+  /**
+   * Below the fit range = 'tight', above = 'loose'. For linear zones read these as narrow/short and wide/long
+   * (the explanation text and the demo do).
+   */
   verdict: Verdict;
   /** The fit range used for this zone (from the ease table). */
   range: EaseRange;

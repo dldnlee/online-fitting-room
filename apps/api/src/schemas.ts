@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BASES, CATEGORIES, STRETCHES } from '@fitting-room/fit-engine';
 
-// Body girths (cm). Tighter than the engine's own bounds: this is the public contract.
+// Body measurements (cm). Tighter than the engine's own bounds: this is the public contract.
 const bodyGirth = z.number().min(30).max(250);
 
 export const bodySchema = z.strictObject({
@@ -9,6 +9,14 @@ export const bodySchema = z.strictObject({
   waist: bodyGirth.optional(),
   hip: bodyGirth.optional(),
   thigh: bodyGirth.optional(),
+  /** Shoulder width, shoulder point to shoulder point. */
+  shoulder: z.number().min(25).max(70).optional(),
+  /** Arm length, shoulder point to wrist bone. Compared with a chart's `sleeve` (long sleeves only). */
+  sleeve: z.number().min(30).max(100).optional(),
+  /** Back neck point to natural waist. Compared with a top's `length`. */
+  backLength: z.number().min(25).max(75).optional(),
+  /** Natural waist to ankle bone. Compared with a bottom's `length`. */
+  legLength: z.number().min(50).max(140).optional(),
 });
 
 export const estimateSchema = z.strictObject({
@@ -25,12 +33,19 @@ export const sizeEntrySchema = z.strictObject({
   waist: chartValue.optional(),
   hip: chartValue.optional(),
   thigh: chartValue.optional(),
+  /** Straight lengths, used as listed (not doubled like a flat girth). */
+  shoulder: chartValue.optional(),
+  sleeve: chartValue.optional(),
+  length: chartValue.optional(),
 });
 
 export const chartSchema = z.strictObject({
   category: z.enum(CATEGORIES),
   stretch: z.enum(STRETCHES),
   basis: z.enum(BASES).optional(),
+  /** `sleeve` is only compared when this is 'long'. */
+  sleeveStyle: z.enum(['short', 'long']).optional(),
+  /** Girth zones only: shoulder, sleeve and length are never flat-doubled. */
   basisByZone: z
     .strictObject({
       chest: z.enum(BASES).optional(),
@@ -44,7 +59,7 @@ export const chartSchema = z.strictObject({
 
 export const fitRequestSchema = z
   .strictObject({
-    /** Measured/slider body girths. Overrides any estimated value for the same zone. */
+    /** Measured/slider body measurements. Overrides any estimated value for the same key. */
     body: bodySchema.optional(),
     /** Height/weight; used to estimate any body zone not given in `body`. */
     estimate: estimateSchema.optional(),

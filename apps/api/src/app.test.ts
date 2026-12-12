@@ -5,6 +5,9 @@ import { createApp } from './app';
 const app = createApp();
 const tee = SAMPLE_PRODUCTS.find((p) => p.id === 'basic-tee')!.chart;
 const pants = SAMPLE_PRODUCTS.find((p) => p.id === 'wide-denim')!.chart;
+const shirt = SAMPLE_PRODUCTS.find((p) => p.id === 'classic-shirt')!.chart;
+
+const ALL_BODY_KEYS = ['backLength', 'chest', 'hip', 'legLength', 'shoulder', 'sleeve', 'thigh', 'waist'];
 
 const post = (path: string, body: unknown, a = app) =>
   a.request(path, {
@@ -23,7 +26,7 @@ describe('GET /health, /v1/samples', () => {
   it('samples', async () => {
     const res = await app.request('/v1/samples');
     const json = (await res.json()) as { products: Array<{ id: string }> };
-    expect(json.products.map((p) => p.id)).toEqual(['basic-tee', 'wide-denim', 'knit-dress']);
+    expect(json.products.map((p) => p.id)).toEqual(['basic-tee', 'wide-denim', 'knit-dress', 'classic-shirt']);
   });
 
   it('unknown route returns a JSON 404', async () => {
@@ -34,11 +37,11 @@ describe('GET /health, /v1/samples', () => {
 });
 
 describe('POST /v1/body/estimate', () => {
-  it('returns estimated girths', async () => {
+  it('returns estimated girths and lengths', async () => {
     const res = await post('/v1/body/estimate', { heightCm: 160, weightKg: 55, sex: 'female' });
     expect(res.status).toBe(200);
     const json = (await res.json()) as any;
-    expect(Object.keys(json.measurements).sort()).toEqual(['chest', 'hip', 'thigh', 'waist']);
+    expect(Object.keys(json.measurements).sort()).toEqual(ALL_BODY_KEYS);
     expect(json.model.validated).toBe(false);
   });
 
@@ -79,9 +82,57 @@ describe('POST /v1/fit', () => {
     expect(res.status).toBe(200);
     const json = (await res.json()) as any;
     expect(json.bodySource).toBe('estimated');
-    expect(Object.keys(json.body).sort()).toEqual(['chest', 'hip', 'thigh', 'waist']);
+    expect(Object.keys(json.body).sort()).toEqual(ALL_BODY_KEYS);
     expect(json.bodyModel.validated).toBe(false);
-    expect(json.fit.sizes[0].zones.map((z: any) => z.zone)).toEqual(['waist', 'hip', 'thigh']);
+    expect(json.fit.sizes[0].zones.map((z: any) => z.zone)).toEqual(['waist', 'hip', 'thigh', 'length']);
+  });
+
+  it('shoulder, sleeve and length: measured lengths -> per-zone results', async () => {
+    const res = await post('/v1/fit', {
+      body: { chest: 96, shoulder: 40, sleeve: 54, backLength: 40 },
+      chart: shirt,
+      locale: 'en',
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as any;
+    expect(json.bodySource).toBe('measured');
+    expect(json.fit.recommended).toBe('M');
+    const zones = json.fit.sizes.find((s: any) => s.label === 'M').zones;
+    expect(zones.map((z: any) => [z.zone, z.kind, z.bodyKey])).toEqual([
+      ['chest', 'girth', 'chest'],
+      ['shoulder', 'linear', 'shoulder'],
+      ['sleeve', 'linear', 'sleeve'],
+      ['length', 'linear', 'backLength'],
+    ]);
+    expect(json.fit.explanation).toBe('Recommended: M — chest +8cm (fit), shoulder OK, sleeve OK, length OK');
+    expect(json.fit.easeTable.version).toBe('placeholder-0.2');
+  });
+
+  it('a bottom compares its length with legLength', async () => {
+    const res = await post('/v1/fit', { body: { waist: 74, hip: 98, thigh: 56, legLength: 96 }, chart: pants });
+    const json = (await res.json()) as any;
+    const length = json.fit.sizes.find((s: any) => s.label === 'M').zones.find((z: any) => z.zone === 'length');
+    expect(length).toMatchObject({ bodyKey: 'legLength', bodyGirth: 96, garmentGirth: 100, ease: 4, verdict: 'fit' });
+  });
+
+  it('sleeves are only compared when the chart says sleeveStyle: long', async () => {
+    const body = { chest: 96, sleeve: 54 };
+    const long = (await (await post('/v1/fit', { body, chart: shirt })).json()) as any;
+    expect(long.fit.sizes[0].zones.map((z: any) => z.zone)).toEqual(['chest', 'sleeve']);
+    const short = (await (await post('/v1/fit', { body, chart: { ...shirt, sleeveStyle: 'short' } })).json()) as any;
+    expect(short.fit.sizes[0].zones.map((z: any) => z.zone)).toEqual(['chest']);
+  });
+
+  it('explicit lengths override the estimate (mixed)', async () => {
+    const res = await post('/v1/fit', {
+      estimate: { heightCm: 165, weightKg: 58, sex: 'female' },
+      body: { legLength: 110 },
+      chart: pants,
+    });
+    const json = (await res.json()) as any;
+    expect(json.bodySource).toBe('mixed');
+    expect(json.body.legLength).toBe(110);
+    expect(json.body.backLength).toBeLessThan(60); // estimated, not overridden
   });
 
   it('explicit body zones override the estimate (mixed)', async () => {
@@ -102,6 +153,13 @@ describe('POST /v1/fit', () => {
     ['unknown top-level key', { body: { chest: 96 }, chart: tee, extra: 1 }],
     ['unknown body key', { body: { chest: 96, shoe: 42 }, chart: tee }],
     ['body value out of range', { body: { chest: 5 }, chart: tee }],
+    ['shoulder out of range', { body: { chest: 96, shoulder: 5 }, chart: tee }],
+    ['sleeve out of range', { body: { chest: 96, sleeve: 300 }, chart: shirt }],
+    ['backLength out of range', { body: { chest: 96, backLength: 5 }, chart: tee }],
+    ['legLength out of range', { body: { waist: 74, legLength: 400 }, chart: pants }],
+    ['basisByZone for a length zone', { body: { chest: 96 }, chart: { ...tee, basisByZone: { shoulder: 'girth' } } }],
+    ['bad sleeveStyle', { body: { chest: 96 }, chart: { ...shirt, sleeveStyle: 'three-quarter' } }],
+    ['chart length is not a number', { body: { chest: 96 }, chart: { ...tee, sizes: [{ label: 'M', chest: 52, length: 'long' }] } }],
     ['bad category', { body: { chest: 96 }, chart: { ...tee, category: 'hat' } }],
     ['no sizes', { body: { chest: 96 }, chart: { ...tee, sizes: [] } }],
     [
