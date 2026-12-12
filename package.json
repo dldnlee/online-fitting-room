@@ -1,0 +1,18 @@
+{
+  "name": "online-fitting-room",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "dev:api": "npm run dev -w @fitting-room/api",
+    "dev:web": "npm run dev -w @fitting-room/demo-web"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
