@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Online Fitting Room — Demo</title>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div>
+          <h1><span data-i18n="title">내 몸에 입혀보기</span> <span class="badge" data-i18n="demoBadge">데모</span></h1>
+          <p class="subtitle" data-i18n="subtitle"></p>
+        </div>
+        <button id="lang" class="ghost" type="button"></button>
+      </header>
+
+      <main class="layout">
+        <section class="stage-wrap" aria-label="3D mannequin">
+          <div id="stage" class="stage"></div>
+          <div id="legend" class="legend"></div>
+        </section>
+
+        <aside class="panel">
+          <section class="card">
+            <h2 data-i18n="body">내 체형</h2>
+            <div class="row3">
+              <label>
+                <span data-i18n="sex"></span>
+                <select id="sex"></select>
+              </label>
+              <label>
+                <span data-i18n="height"></span>
+                <input id="height" type="number" min="100" max="230" step="1" inputmode="numeric" />
+              </label>
+              <label>
+                <span data-i18n="weight"></span>
+                <input id="weight" type="number" min="25" max="300" step="1" inputmode="numeric" />
+              </label>
+            </div>
+            <p class="hint" data-i18n="fineTune"></p>
+            <div id="sliders" class="sliders"></div>
+          </section>
+
+          <section class="card">
+            <h2 data-i18n="product"></h2>
+            <select id="product" aria-label="product"></select>
+            <h3 class="small-title"><span data-i18n="sizeChart"></span> <span id="chart-note" class="muted"></span></h3>
+            <div id="chart" class="chart-wrap"></div>
+          </section>
+
+          <section class="card" aria-live="polite">
+            <h2 data-i18n="result"></h2>
+            <div id="result"></div>
+          </section>
+
+          <p class="disclaimer" data-i18n="disclaimer"></p>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -251,9 +251,12 @@ describe('explanations', () => {
     expect(size(r, 'S').text).toBe('S: 가슴 여유 2cm(타이트)');
   });
 
-  it('ko: negative ease reads as "부족"', () => {
+  it('ko: negative ease reads as "작음" (garment smaller than body), even when the verdict is fit', () => {
     const r = evaluateFit({ chest: 104 }, topChart);
-    expect(size(r, 'S').text).toBe('S: 가슴 6cm 부족(타이트)');
+    expect(size(r, 'S').text).toBe('S: 가슴 6cm 작음(타이트)');
+    // stretch dress: hip ease -4 is still a fit
+    const dress = evaluateFit({ chest: 90, waist: 74, hip: 96 }, dressChart);
+    expect(size(dress, 'S').text).toContain('엉덩이 4cm 작음(핏)');
   });
 
   it('ko is the default locale', () => {

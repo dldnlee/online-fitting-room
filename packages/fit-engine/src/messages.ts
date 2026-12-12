@@ -19,7 +19,9 @@ export function zonePhrase(z: ZoneResult, locale: Locale): string {
   const name = ZONE_NAME[locale][z.zone];
   const verdict = VERDICT_NAME[locale][z.verdict];
   if (locale === 'ko') {
-    const amount = z.ease >= 0 ? `여유 ${fmt(z.ease)}cm` : `${fmt(-z.ease)}cm 부족`;
+    // Negative ease = garment smaller than the body. "작음" (smaller) stays accurate for stretch fabrics
+    // where that is still a "fit"; "부족" (lacking) would contradict the verdict.
+    const amount = z.ease >= 0 ? `여유 ${fmt(z.ease)}cm` : `${fmt(-z.ease)}cm 작음`;
     return `${name} ${amount}(${verdict})`;
   }
   const sign = z.ease >= 0 ? '+' : '-';
