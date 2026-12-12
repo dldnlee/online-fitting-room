@@ -55,6 +55,17 @@ const ko = {
   apiDown: '핏 API에 연결할 수 없습니다. `npm run dev:api`로 API를 먼저 실행하세요.',
   apiError: '핏 계산 중 오류가 발생했습니다',
   legend: '마네킹 색상',
+  garment: '마네킹에 입혀보기',
+  garmentShow: '선택한 사이즈를 마네킹에 입혀서 보기',
+  garmentFront: '앞면 사진',
+  garmentBack: '뒷면 사진',
+  garmentSample: '예시 이미지로 되돌리기',
+  garmentUsingSample: '예시 이미지를 사용 중이에요',
+  garmentUsingPhotos: '올린 사진을 사용 중이에요',
+  garmentOnlyTops: '지금은 상의만 입혀볼 수 있어요.',
+  garmentNoGarment: '사진에서 옷을 찾지 못했어요. 배경이 단색이고 옷과 색이 다른 사진이나, 배경이 투명한 PNG를 올려주세요.',
+  garmentHint:
+    '모양은 사이즈표에서 만들어요: 가슴·허리·엉덩이 둘레, 어깨너비, 총장, 소매 길이가 그대로 반영돼요. 사진은 색과 무늬만 입혀요. 사진은 옷만 평평하게 펼쳐 찍은 정면·후면 컷이 가장 잘 맞아요. 반팔 길이, 소매 통, 옷감 두께는 사이즈표에 없어 임의 값이에요. 소매에는 사진의 무늬가 이어지지 않아요.',
   disclaimer:
     '데모 안내: 여유량 기준표와 키·몸무게 → 치수 추정은 임시 값입니다(패턴사 검수 전). 상품·사이즈표는 예시이며 실제 상품이 아닙니다.',
   language: 'English',
@@ -118,6 +129,18 @@ const en: Strings = {
   apiDown: 'Cannot reach the Fit API. Start it first with `npm run dev:api`.',
   apiError: 'Fit calculation failed',
   legend: 'Mannequin colours',
+  garment: 'Try it on the mannequin',
+  garmentShow: 'Show the selected size on the mannequin',
+  garmentFront: 'Front photo',
+  garmentBack: 'Back photo',
+  garmentSample: 'Use the sample images',
+  garmentUsingSample: 'Using the sample images',
+  garmentUsingPhotos: 'Using your photos',
+  garmentOnlyTops: 'Only tops can be shown on the mannequin for now.',
+  garmentNoGarment:
+    'No garment was found in that photo. Use a photo on a plain background that differs from the garment’s colour, or a PNG with a transparent background.',
+  garmentHint:
+    'The shape comes from the size chart: chest, waist and hip girth, shoulder width, length and sleeve length are used as listed. The photo only supplies colour and print. Photos of the garment laid flat, front and back, work best. Short-sleeve length, sleeve width and fabric thickness are not in any size chart, so they are assumptions. The photo’s print does not continue onto the sleeves.',
   disclaimer:
     'Demo notice: the ease table and the height/weight → measurement estimate are placeholder values (not yet reviewed by a pattern maker). Products and size charts are examples, not real items.',
   language: '한국어',

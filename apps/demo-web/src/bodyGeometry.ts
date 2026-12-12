@@ -171,7 +171,10 @@ export const ZONE_BANDS = {
   leg: [{ zone: 'thigh', center: 0.42, sigma: 0.07 }],
 } as const;
 
-const SHOULDER_ASPECT = 2.4;
+export const SHOULDER_ASPECT = 2.4;
+
+/** The arm's pivot sits this far inside the outer edge of the shoulder ring, cm. */
+export const ARM_PIVOT_INSET = 2.5;
 
 /** Girth of the shoulder ring. With an explicit shoulder width, that width is the ring's full width. */
 function shoulderGirth(p: BodyParams): number {

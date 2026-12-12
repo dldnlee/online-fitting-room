@@ -3,7 +3,9 @@ import './style.css';
 import * as api from './api';
 import { STRINGS, type Strings } from './i18n';
 import { figureTop } from './bodyGeometry';
-import { Stage, type ZoneVerdicts } from './mannequin';
+import { garmentSpecFromChart } from './garment';
+import { photoFromCanvas, photoFromFile, sampleGarmentCanvas, type GarmentPhoto, type SampleStyle } from './garmentImage';
+import { Stage, type GarmentInput, type ZoneVerdicts } from './mannequin';
 
 // ---- slider configuration ----------------------------------------------------------------------------------
 
@@ -39,6 +41,12 @@ interface State {
   userPicked: boolean;
   error: string | null;
   loading: boolean;
+  /** Show the selected size on the mannequin. */
+  garmentOn: boolean;
+  /** Photos the user uploaded for the current product; null = use the drawn sample. */
+  photos: { front: GarmentPhoto | null; back: GarmentPhoto | null };
+  /** Set when an uploaded photo had no garment in it. */
+  photoRejected: boolean;
 }
 
 const state: State = {
@@ -54,6 +62,9 @@ const state: State = {
   userPicked: false,
   error: null,
   loading: true,
+  garmentOn: true,
+  photos: { front: null, back: null },
+  photoRejected: false,
 };
 
 const t = (): Strings => STRINGS[state.locale];
@@ -131,7 +142,89 @@ function refreshVerdicts(): void {
   const verdicts: ZoneVerdicts = {};
   for (const z of size?.zones ?? []) verdicts[z.zone] = z.verdict;
   stage.mannequin.setVerdicts(verdicts);
+  refreshGarment();
+}
+
+// ---- garment on the mannequin ---------------------------------------------------------------------------------
+
+/** Stand-in photos, drawn on a white background and cut out like an uploaded photo. One look for short sleeves, one for long. */
+const SAMPLE_STYLES: Record<'tee' | 'shirt', SampleStyle> = {
+  tee: { color: '#2f7f8f', accent: '#f1e6d0', longSleeves: false },
+  shirt: { color: '#d6e2f1', accent: '#2d4a7a', longSleeves: true },
+};
+const sampleCache = new Map<string, { front: GarmentPhoto; back: GarmentPhoto }>();
+
+function samplePhotos(kind: keyof typeof SAMPLE_STYLES): { front: GarmentPhoto; back: GarmentPhoto } {
+  let pair = sampleCache.get(kind);
+  if (!pair) {
+    const style = SAMPLE_STYLES[kind];
+    const front = photoFromCanvas(sampleGarmentCanvas('front', style));
+    const back = photoFromCanvas(sampleGarmentCanvas('back', style));
+    if (!front || !back) throw new Error('the sample garment could not be cut out');
+    pair = { front, back };
+    sampleCache.set(kind, pair);
+  }
+  return pair;
+}
+
+/** What to put on the mannequin: the selected size's shape from the chart, with the user's photos or the sample's. */
+function currentGarment(): GarmentInput | null {
+  if (!state.garmentOn) return null;
+  const product = currentProduct();
+  const size = product?.chart.sizes.find((s) => s.label === state.selected);
+  if (!product || !size) return null;
+  const spec = garmentSpecFromChart(product.chart, size);
+  if (!spec) return null;
+  const sample = samplePhotos(product.chart.sleeveStyle === 'long' ? 'shirt' : 'tee');
+  return { spec, front: state.photos.front ?? sample.front, back: state.photos.back ?? sample.back };
+}
+
+function renderGarmentControls(): void {
+  const product = currentProduct();
+  const supported = !product || product.chart.category === 'top';
+  const custom = state.photos.front !== null || state.photos.back !== null;
+  for (const id of ['garment-on', 'photo-front', 'photo-back']) $<HTMLInputElement>(id).disabled = !supported;
+  $<HTMLButtonElement>('photo-reset').disabled = !supported || !custom;
+  const status = $('garment-status');
+  status.dataset.error = String(supported && state.photoRejected);
+  status.textContent = !supported
+    ? t().garmentOnlyTops
+    : state.photoRejected
+      ? t().garmentNoGarment
+      : custom
+        ? t().garmentUsingPhotos
+        : t().garmentUsingSample;
+}
+
+function refreshGarment(): void {
+  stage.mannequin.setGarment(currentGarment());
+  renderGarmentControls();
   stage.requestRender();
+}
+
+function resetPhotos(): void {
+  state.photos = { front: null, back: null };
+  state.photoRejected = false;
+  for (const id of ['photo-front', 'photo-back']) $<HTMLInputElement>(id).value = '';
+}
+
+async function onPhotoChosen(side: 'front' | 'back', input: HTMLInputElement): Promise<void> {
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    const photo = await photoFromFile(file);
+    if (photo) {
+      state.photos[side] = photo;
+      state.photoRejected = false;
+    } else {
+      state.photoRejected = true;
+      input.value = '';
+    }
+  } catch {
+    state.photoRejected = true; // not an image the browser can decode
+    input.value = '';
+  }
+  refreshGarment();
 }
 
 // ---- static UI -----------------------------------------------------------------------------------------------
@@ -207,6 +300,7 @@ function applyLocale(): void {
   syncSliders();
   renderChart();
   renderResult();
+  renderGarmentControls();
 }
 
 // ---- size chart + result rendering ------------------------------------------------------------------------
@@ -383,9 +477,24 @@ function wireInputs(): void {
     state.userPicked = false;
     state.selected = null;
     state.fit = null;
+    resetPhotos(); // the uploaded photos were of the previous product
     renderChart();
     renderResult();
+    refreshGarment();
     void runFit();
+  });
+
+  $<HTMLInputElement>('garment-on').addEventListener('change', (e) => {
+    state.garmentOn = (e.target as HTMLInputElement).checked;
+    refreshGarment();
+  });
+  for (const side of ['front', 'back'] as const) {
+    const input = $<HTMLInputElement>(`photo-${side}`);
+    input.addEventListener('change', () => void onPhotoChosen(side, input));
+  }
+  $('photo-reset').addEventListener('click', () => {
+    resetPhotos();
+    refreshGarment();
   });
 
   $('lang').addEventListener('click', () => {

@@ -51,6 +51,12 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color:
 input[type='number'], select { font: inherit; font-size: 14px; color: var(--ink); padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; width: 100%; }
 .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.row2 input[type='file'] { font-size: 12px; width: 100%; }
+label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); }
+.garment-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12px; }
+.garment-status #garment-status[data-error='true'] { color: #b3261e; }
+button.ghost:disabled { opacity: 0.45; cursor: default; }
 .sliders { display: flex; flex-direction: column; gap: 10px; }
 .sliders .small-title { margin: 6px 0 -2px; color: var(--muted); }
 .slider { display: grid; grid-template-columns: 84px 1fr 62px; align-items: center; gap: 10px; font-size: 13px; }

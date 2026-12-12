@@ -50,6 +50,29 @@
             <div id="chart" class="chart-wrap"></div>
           </section>
 
+          <section class="card">
+            <h2 data-i18n="garment"></h2>
+            <label class="check">
+              <input id="garment-on" type="checkbox" checked />
+              <span data-i18n="garmentShow"></span>
+            </label>
+            <div class="row2">
+              <label>
+                <span data-i18n="garmentFront"></span>
+                <input id="photo-front" type="file" accept="image/*" />
+              </label>
+              <label>
+                <span data-i18n="garmentBack"></span>
+                <input id="photo-back" type="file" accept="image/*" />
+              </label>
+            </div>
+            <div class="garment-status">
+              <span id="garment-status" class="muted" role="status"></span>
+              <button id="photo-reset" class="ghost" type="button" data-i18n="garmentSample"></button>
+            </div>
+            <p class="hint" data-i18n="garmentHint"></p>
+          </section>
+
           <section class="card" aria-live="polite">
             <h2 data-i18n="result"></h2>
             <div id="result"></div>

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  ARM_PIVOT_INSET,
   NEUTRAL,
   armAngleRad,
   armLength,
@@ -19,8 +20,17 @@ import {
   type BodyParams,
   type LoftMesh,
 } from './bodyGeometry';
+import { buildShellHalf, buildSleeve, topFrame, type GarmentSpec, type ShellMesh, type TopFrame, type TubeMesh } from './garment';
+import { bakeTexture, type GarmentPhoto } from './garmentImage';
 
 export type ZoneVerdicts = Partial<Record<string, 'tight' | 'fit' | 'loose'>>;
+
+/** What to dress the mannequin in: the garment's shape (from the size chart) and its front and back photos. */
+export interface GarmentInput {
+  spec: GarmentSpec;
+  front: GarmentPhoto;
+  back: GarmentPhoto;
+}
 
 const CM = 0.01; // scene units are metres; geometry is built in cm
 
@@ -44,6 +54,23 @@ function colorsFor(mesh: LoftMesh, heightCm: number, bands: readonly Band[], ver
   return out;
 }
 
+function shellGeometry(mesh: ShellMesh): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(mesh.uvs, 2));
+  g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+  g.computeVertexNormals();
+  return g;
+}
+
+function tubeGeometry(mesh: TubeMesh): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+  g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+  g.computeVertexNormals();
+  return g;
+}
+
 function ellipsoid(rx: number, ry: number, rz: number, material: THREE.Material): THREE.Mesh {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), material);
   mesh.scale.set(rx, ry, rz);
@@ -64,6 +91,10 @@ export class Mannequin {
   private readonly zoned = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
   private params: BodyParams | null = null;
   private verdicts: ZoneVerdicts = {};
+  private garment: GarmentInput | null = null;
+  /** Baked panel textures, kept while the photo and the garment's size are unchanged (sliders change neither). */
+  private textures = new Map<string, THREE.CanvasTexture>();
+  private garmentMaterials: THREE.Material[] = [];
 
   constructor() {
     this.group.scale.setScalar(CM);
@@ -80,8 +111,16 @@ export class Mannequin {
     if (this.params) this.rebuild();
   }
 
+  /** Dress the mannequin (null: undress it). Only tops are supported for now. */
+  setGarment(garment: GarmentInput | null): void {
+    this.garment = garment;
+    if (this.params) this.rebuild();
+  }
+
   dispose(): void {
     this.clear();
+    for (const t of this.textures.values()) t.dispose();
+    this.textures.clear();
     this.plain.dispose();
     this.zoned.dispose();
   }
@@ -91,6 +130,58 @@ export class Mannequin {
       if (o instanceof THREE.Mesh && o.geometry !== undefined) o.geometry.dispose();
     });
     this.parts.clear();
+    for (const m of this.garmentMaterials) m.dispose();
+    this.garmentMaterials = [];
+  }
+
+  private panelTexture(photo: GarmentPhoto, frame: TopFrame, used: Set<string>): THREE.CanvasTexture {
+    const key = [photo.id, frame.texWidthCm.toFixed(2), frame.lengthCm.toFixed(2), frame.hemFlatWidthCm.toFixed(2)].join('|');
+    used.add(key);
+    let texture = this.textures.get(key);
+    if (!texture) {
+      texture = new THREE.CanvasTexture(bakeTexture(photo, frame));
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 4;
+      this.textures.set(key, texture);
+    }
+    return texture;
+  }
+
+  /** The garment's shell and its sleeves. The shell's panels are wrapped with the photos, the sleeves are plain. */
+  private addGarment(p: BodyParams, g: GarmentInput, arms: THREE.Group[]): void {
+    const frame = topFrame(p, g.spec);
+    const used = new Set<string>();
+    const panels: Array<[ShellMesh, GarmentPhoto]> = [
+      [buildShellHalf(frame, 'front'), g.front],
+      [buildShellHalf(frame, 'back'), g.back],
+    ];
+    for (const [mesh, photo] of panels) {
+      const material = new THREE.MeshStandardMaterial({
+        map: this.panelTexture(photo, frame, used),
+        roughness: 0.9,
+        side: THREE.DoubleSide,
+      });
+      this.garmentMaterials.push(material);
+      this.parts.add(new THREE.Mesh(shellGeometry(mesh), material));
+    }
+    for (const [key, texture] of this.textures) {
+      if (!used.has(key)) {
+        texture.dispose();
+        this.textures.delete(key);
+      }
+    }
+
+    const sleeveMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color().setRGB(g.front.color[0], g.front.color[1], g.front.color[2], THREE.SRGBColorSpace),
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+    });
+    this.garmentMaterials.push(sleeveMaterial);
+    const sleeveGeometry = tubeGeometry(buildSleeve(p, g.spec));
+    for (const arm of arms) {
+      // arms share nothing but the geometry, which `clear` disposes through the first mesh that uses it
+      arm.add(new THREE.Mesh(sleeveGeometry, sleeveMaterial));
+    }
   }
 
   private rebuild(): void {
@@ -127,10 +218,11 @@ export class Mannequin {
     // arms swing out from the shoulder pivot (coloured by sleeve)
     const armMesh = buildLoft(armSections(p));
     const armColors = colorsFor(armMesh, H, [sleeveBand(p)], this.verdicts);
-    const pivotX = shoulderHalfWidth(p) - 2.5;
+    const pivotX = shoulderHalfWidth(p) - ARM_PIVOT_INSET;
     const pivotY = layoutY(p, 0.805);
     const angle = armAngleRad(p);
     const forearmReach = armLength(p);
+    const arms: THREE.Group[] = [];
     for (const side of [-1, 1]) {
       const arm = new THREE.Group();
       arm.position.set(side * pivotX, pivotY, 0);
@@ -140,7 +232,10 @@ export class Mannequin {
       hand.position.y = -forearmReach - 4;
       arm.add(hand);
       this.parts.add(arm);
+      arms.push(arm);
     }
+
+    if (this.garment) this.addGarment(p, this.garment, arms);
   }
 }
 
