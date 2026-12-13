@@ -45,24 +45,86 @@ The mannequin is **not a stack of ellipses any more**. `src/bodyModel.ts` builds
   and about 70 for the head, chin to crown). Rings are closer together where the outline changes fast (shoulders, hands, head).
   The head, hands and feet are sculpted too (slices of the mesh), not ellipsoids. Feet are scaled with the body's height,
   hands with the arm's length, and both blend into the ankle and the wrist.
+- **A smooth face, like a shop mannequin's.** `src/headSmooth.ts` takes the features off the sculpted head when the templates
+  load: each ring keeps only the low harmonics of its outline (the oval, the jaw; no nose, lips or ears), and the rings are
+  blurred along the height (no brows or eye sockets). The head keeps its size and shape; the ends are left alone. The face is
+  then pulled back (`recedeFace`, `FACE_PULL` = 1.5 cm at the chin, fading to nothing at the brow and 90 degrees to either side),
+  so it sticks out less in front of the skull; change that constant to push it further or less.
+- **One seamless skin (a Blender mesh drawn by the rings).** What you see is a single welded mesh per sex
+  (`public/models/female.glb`, `male.glb`), like a shop mannequin: no seams, matte, a plain egg-shaped head. The rings stay the
+  single source of truth (exact-cm girths, regional morphs, the garment all read them); the mesh is only the skin on top of them.
+  - *Making it* (`tools/blender/make_skin.py`, Blender 5.x, headless): the default bodies' ring parts are lofted into closed
+    meshes, fused with exact Boolean unions (torso, head, both legs, both arms: one closed surface, no non-manifold edges), then
+    softened where the parts met (joint bands found by the edges that cross from one part to another), lightly smoothed over the
+    whole body, and its shoulders rounded off. Every vertex is then **bound to the ring model**: which part, which ring and
+    fraction (`_YIDX`), which angle (`_THIDX`), its share of the ring or its distance outside it (`_SCALE`, `_OFFSET`), and how
+    much it is smoothed (`_BAND`); the file is a plain .glb with those as custom attributes.
+  - *Driving it* (`src/skin.ts`, pure, no three.js): `fitSkin` puts every vertex back on the live rings (so every slider, regional
+    morph and arm swing moves the skin exactly as it moves the rings) and moves it by `rest + smooth(pose - base)`: the move from
+    the base body is Laplacian-smoothed over the joint bands (each vertex averages the vertices within 0.9 cm of it in space, not
+    only its triangle neighbours: the two rows of a seam are a few millimetres apart), so joints stay soft at any size and the
+    default body is the Blender mesh untouched. `smoothNormals` averages the shading normals over the joint bands so no light line shows where parts met.
+    Sliders do **not** use Blender shape keys: a shape key could not keep the girths exact or let the garment follow.
+  - *Changing it by hand:* open `tools/blender/make_skin.py`'s output in Blender, sculpt it, and re-bind; or change the look
+    knobs at the top of the script (`SKIN_SMOOTHING`, `SKIN_SHOULDER_PASSES`, `BAND_CM`, ...). To rebuild:
+    `npx tsx tools/export-ring-body.ts <dir>` (writes `female.rings.json`, `male.rings.json` from `SKIN_BASE_PARAMS`), then
+    `blender --background --python tools/blender/make_skin.py -- <dir>/female.rings.json apps/demo-web/public/models/female.glb [previewDir]`
+    (and the same for male). If the base bodies or ring layout change, rebuild both.
+  - *Fallback:* a body with no skin loaded (the file failed to fetch) falls back to the six ring lofts below, which still work.
+  - Tests: `skin.test.ts` (closed and connected, binding reproduces the mesh, girth within 1.2 % of the rings on six bodies per
+    sex, hanging arms, no stray edges).
+- **The ring lofts' joints** (the fallback, and the shell the garment is built from; the six parts are separate meshes, so each
+  joint is shaped to disappear):
+  - *A thigh wider than the pelvis:* when the thigh is more than `THIGH_SLACK` (0.5 cm) wider than the pelvis' rim (very wide hips
+    over very full thighs; the sculpt's own bodies are inside that), the outline would run in under the hip and out again, a ledge
+    round the body. The pelvis' sides are then lifted at the rim to the thigh's width, fading out over `THIGH_REACH` (6 cm) upwards
+    and before the hip ring (which carries the girth and is never touched), and its sides stop narrowing below the rim
+    (`sidesKept`, faded in over 1 cm of excess). Nothing changes for a body the thigh fits, so the skins' base bodies are exact.
+    The depth in the sagittal direction is left as it is: the thigh being deeper than the pelvis' rim is how the sculpt is built.
+  - *Hips:* each leg's top moves over its last `LEG_BLEND` (6 cm) to the pelvis' own outline (`pelvisHalf`) and, below the
+    pelvis' rim, follows the outline's slope for a few more centimetres (`pelvisBelow`), so the hip carries on into the thigh;
+    the crotch dome closes only the gap between the thighs (`CROTCH_SPAN`), not the pelvis' front, back or sides.
+  - *Shoulders:* the arm's deltoid cap leans in towards the torso as it rises (`CAP_LEAN`), so it closes inside the shoulder
+    and no flat shelf of it shows on top.
+  - *The chest:* the torso was sliced from the sculpt in two goes that meet at the armpit, and the outline's slope broke there
+    (a line round the whole chest). `src/torsoSmooth.ts` blends the rings around that join and thins the fine rings above it.
+  - *Shading:* normals are taken from each part's wall only, not its end caps or the hidden rings that sink into the next
+    part (`toGeometry` in `mannequin.ts`), so no dark or bright line shows where one part ends on another.
+  - Tests: `bodyModel.test.ts` ("the parts are joined"), `torsoSmooth` is covered through the template tests.
 - **A matte finish.** The body is a plain matte material (roughness 0.82), not glossy; the lighting is soft and the same from all sides.
-- **The sliders never reshape a ring, they scale it.** A ring that carries a measurement (chest, waist, hip, shoulder width,
-  neck, thigh, upper arm) is scaled so that its perimeter (or width) is exactly the slider value, in cm; the scale blends
-  smoothly in between. Heights are warped so that the template's landmarks (crotch, hip, waist, chest, shoulder, neck) land
-  where `layoutY` in `bodyGeometry.ts` puts them, which the garment and the zone colours still rely on.
+- **The girth sliders reshape a region, not the whole ring** (`src/bodyRegions.ts`, like a character creator's bust, belly and
+  hip sliders). Each of chest, waist and hip is split into a *region* and the *frame*:
+  `ring(y) = frame(y) * base(y) + amount * field(y)`. The bust is measured from the sculpt itself (the ring with its breasts
+  taken off is `base`, what stands out of a straight line between the ring under them and the ring above is `field`, kept to the
+  front 55-85 degrees of the ring); the belly and the hips are smooth bumps over their own heights and angles (belly: front and
+  a little of the sides; hips: sides and seat). A change of a girth goes to the region first (bust 85 % for a woman, 40 % for a
+  man; belly 70 / 75 %; hips 75 / 60 %, within the region's limits) and the frame takes up the rest, so **the girth is still
+  exact at the ring that carries it** and a bigger bust leaves the back, the ribs, the arms and the neck where they were (the
+  arms and the neck follow the frame's chest, not the bust). A bigger bust also hangs lower and reaches higher (the field is
+  stretched along the height, never above the shoulder line), so it stays round instead of turning into a cone. Shoulder width,
+  neck, thigh and upper arm are still plain scaled rings. Heights are warped so that the template's landmarks (crotch, hip,
+  waist, chest, shoulder, neck) land where `layoutY` in `bodyGeometry.ts` puts them, which the garment and the zone colours rely on.
+- **Fine shaping** (the "Fine shaping" card; `BodyParams.shape`, each -1..1, 0 = as sculpted): *bust fullness* (how much of the
+  chest girth the breasts carry against the ribs and back), *bust drop* (lifted and round to low and hanging), *belly height*
+  (where the belly is fullest), *seat* (the hips' girth on the sides against behind). They move girth between parts and never
+  change a girth slider's value. **Look-only part girths** (`BodyParams.parts`: upper arm, neck, calf, in cm) are not in any
+  size chart, so they do not touch the fit result; until moved they follow the build.
 - **The garment hugs the real outline.** The shell takes the convex hull of the body's cross-section at each height (both thighs
   below the crotch), scales it to the charted girth, and stays 0.4 cm off the skin where the garment is tighter. Shell rings sit
-  at the body's own ring heights, so it does not cut across a bulge between rings.
-- **Tests** (`bodyModel.test.ts`, `garment.test.ts`) check that every girth slider comes out exact for both templates, the blend
-  and extreme settings, that no ring has a NaN, and that the shell never falls inside the body.
-
+  at the body's own ring heights, so it does not cut across a bulge between rings. It has not been re-tuned for the extreme
+  regional shapes (a very large bust, a large belly) yet.
+- **Tests** (`bodyModel.test.ts`, `bodyRegions.test.ts`, `garment.test.ts`) check that every girth slider comes out exact for
+  both templates, the blend and extreme settings (including every fine-shaping control at both ends), that only the slider's
+  own region moves (the back does not grow with the bust), that the bust has no shelf at any size, that no ring has a NaN, and
+  that the shell never falls inside the body.
 Where the templates come from: `tools/blender/make_body_template.py` (Blender 5.x with the MPFB add-on) generates a base human
 from MPFB / MakeHuman, takes the cross-sections, and writes the JSON; to regenerate, see its docstring. The meshes derive from
 MakeHuman's CC0 base assets; the MPFB add-on code itself is GPL-3.0 and none of it ships to the browser, only the JSON. Check the
 current licence text of MakeHuman / MPFB before shipping commercially. A reference photo of shop mannequins was used for the
 look only; it is not an input to anything.
 
-The look-only details (neck, belly, knee, calf, ankle, wrist) are not sliders yet: they follow the template's own proportions.
+The remaining look-only details (knee, ankle, wrist, the glutes apart from the hips, the thigh against the calf's shape) are not
+controls yet: they follow the template's own proportions.
 
 ## Assumptions (not in any size chart)
 

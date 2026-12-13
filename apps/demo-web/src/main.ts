@@ -2,10 +2,11 @@ import type { BodyKey, Locale, SampleProduct, Sex, SizeResult, Verdict, Zone } f
 import './style.css';
 import * as api from './api';
 import { STRINGS, type Strings } from './i18n';
-import { figureTop } from './bodyGeometry';
+import { figureTop, type BodyParams, type BodyParts, type BodyShape } from './bodyGeometry';
+import { buildBodyModel } from './bodyModel';
 import { garmentSpecFromChart } from './garment';
 import { photoFromCanvas, photoFromFile, sampleGarmentCanvas, type GarmentPhoto, type SampleStyle } from './garmentImage';
-import { Stage, type GarmentInput, type ZoneVerdicts } from './mannequin';
+import { Stage, loadSkins, type GarmentInput, type ZoneVerdicts } from './mannequin';
 
 // ---- slider configuration ----------------------------------------------------------------------------------
 
@@ -22,6 +23,16 @@ const SLIDERS: Array<{ key: BodyKey; min: number; max: number; group: SliderGrou
   { key: 'legLength', min: 65, max: 125, group: 'lengthGroup' },
 ];
 
+/** Fine shape controls (-100..100 %, 0 = as sculpted) and look-only part girths (cm). See bodyGeometry.ts. */
+type ShapeKey = keyof BodyShape;
+type PartKey = keyof BodyParts;
+const SHAPE_SLIDERS: readonly ShapeKey[] = ['bustFullness', 'bustDrop', 'bellyHeight', 'seat'];
+const PART_SLIDERS: Array<{ key: PartKey; min: number; max: number }> = [
+  { key: 'upperArm', min: 18, max: 50 },
+  { key: 'neck', min: 26, max: 50 },
+  { key: 'calf', min: 25, max: 55 },
+];
+
 /** Size-chart columns, in display order. The engine's ZONES, kept here so the browser bundle holds no engine code. */
 const CHART_ZONES = ['chest', 'waist', 'hip', 'thigh', 'shoulder', 'sleeve', 'length'] as const satisfies readonly Zone[];
 const LINEAR_CHART_ZONES: readonly Zone[] = ['shoulder', 'sleeve', 'length'];
@@ -34,6 +45,10 @@ interface State {
   heightCm: number;
   weightKg: number;
   body: Record<BodyKey, number>;
+  /** Fine shape controls, -1..1 each. */
+  shape: Record<ShapeKey, number>;
+  /** Look-only part girths the user has set, cm. A part that is absent follows the build. */
+  parts: Partial<Record<PartKey, number>>;
   products: SampleProduct[];
   productId: string;
   fit: api.FitResponse | null;
@@ -55,6 +70,8 @@ const state: State = {
   heightCm: 165,
   weightKg: 58,
   body: { chest: 86, waist: 71, hip: 93, thigh: 54, shoulder: 39, sleeve: 53, backLength: 38, legLength: 95 },
+  shape: { bustFullness: 0, bustDrop: 0, bellyHeight: 0, seat: 0 },
+  parts: {},
   products: [],
   productId: '',
   fit: null,
@@ -132,11 +149,16 @@ function currentProduct(): SampleProduct | undefined {
   return state.products.find((p) => p.id === state.productId);
 }
 
+function bodyParams(): BodyParams {
+  return { heightCm: state.heightCm, sex: state.sex, ...state.body, shape: { ...state.shape }, parts: { ...state.parts } };
+}
+
 function refreshMannequin(): void {
-  const params = { heightCm: state.heightCm, sex: state.sex, ...state.body };
+  const params = bodyParams();
   stage.mannequin.update(params);
   stage.ensureFits(figureTop(params)); // long legs or back make the figure taller than the height field
   stage.requestRender();
+  syncParts();
 }
 
 function refreshVerdicts(): void {
@@ -265,6 +287,66 @@ function syncSliders(): void {
   }
 }
 
+const shapeEls = new Map<ShapeKey, { input: HTMLInputElement; output: HTMLOutputElement; label: HTMLElement }>();
+const partEls = new Map<PartKey, { input: HTMLInputElement; output: HTMLOutputElement; label: HTMLElement }>();
+
+const percent = (x: number): string => `${x > 0 ? '+' : ''}${Math.round(x * 100)} %`;
+
+function buildDetailSliders(): void {
+  const root = $('detail-sliders');
+  const sliderRow = (key: string, min: number, max: number, step: number) => {
+    const label = h('label', { attrs: { for: `slider-${key}` } });
+    const input = h('input', { attrs: { id: `slider-${key}`, type: 'range', min: String(min), max: String(max), step: String(step) } });
+    const output = h('output', { attrs: { for: `slider-${key}` } });
+    root.append(h('div', { class: 'slider' }, label, input, output));
+    return { input, output, label };
+  };
+
+  root.append(h('h3', { class: 'small-title', attrs: { 'data-i18n': 'shapeGroup' } }));
+  for (const key of SHAPE_SLIDERS) {
+    const el = sliderRow(key, -100, 100, 5);
+    el.input.addEventListener('input', () => {
+      state.shape[key] = Number(el.input.value) / 100;
+      el.output.textContent = percent(state.shape[key]);
+      refreshMannequin();
+    });
+    shapeEls.set(key, el);
+  }
+
+  root.append(h('h3', { class: 'small-title', attrs: { 'data-i18n': 'partsGroup' } }));
+  for (const { key, min, max } of PART_SLIDERS) {
+    const el = sliderRow(key, min, max, 0.5);
+    el.input.addEventListener('input', () => {
+      state.parts[key] = Number(el.input.value);
+      refreshMannequin();
+    });
+    partEls.set(key, el);
+  }
+}
+
+/** Show the part girths: the user's own, or (greyed) what the build gives the part. */
+function syncParts(): void {
+  if (partEls.size === 0) return;
+  const auto = buildBodyModel(bodyParams()).morph.parts;
+  for (const [key, el] of partEls) {
+    const own = state.parts[key];
+    const value = own ?? auto[key];
+    el.input.value = String(Math.round(value * 2) / 2);
+    el.output.textContent = `${value.toFixed(1)} ${t().cm}`;
+    el.output.classList.toggle('auto', own === undefined);
+  }
+}
+
+function syncDetail(): void {
+  for (const [key, el] of shapeEls) {
+    el.input.value = String(Math.round(state.shape[key] * 100));
+    el.output.textContent = percent(state.shape[key]);
+    el.label.textContent = t()[key];
+  }
+  for (const [key, el] of partEls) el.label.textContent = t()[key];
+  syncParts();
+}
+
 function applyLocale(): void {
   document.documentElement.lang = state.locale;
   for (const el of document.querySelectorAll<HTMLElement>('[data-i18n]')) {
@@ -300,6 +382,7 @@ function applyLocale(): void {
   );
 
   syncSliders();
+  syncDetail();
   renderChart();
   renderResult();
   renderGarmentControls();
@@ -499,6 +582,13 @@ function wireInputs(): void {
     refreshGarment();
   });
 
+  $('detail-reset').addEventListener('click', () => {
+    for (const key of SHAPE_SLIDERS) state.shape[key] = 0;
+    state.parts = {};
+    syncDetail();
+    refreshMannequin();
+  });
+
   $('lang').addEventListener('click', () => {
     state.locale = state.locale === 'ko' ? 'en' : 'ko';
     applyLocale();
@@ -510,9 +600,11 @@ function wireInputs(): void {
 
 async function main(): Promise<void> {
   buildSliders();
+  buildDetailSliders();
   wireInputs();
   applyLocale();
   stage.frame(state.heightCm);
+  await loadSkins(); // the Blender-made body; without it the mannequin is built from its parts
   refreshMannequin();
 
   try {

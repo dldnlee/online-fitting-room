@@ -462,7 +462,7 @@ export function buildSleeve(p: BodyParams, spec: GarmentSpec, model: BodyModel =
   const rings = ringHeights([cuffY, topY], 2).map((y) => {
     const ring = ringAt(arm, y);
     const equivalent = (ringPerimeter(ring.r) * looseness) / (2 * Math.PI);
-    const widest = Math.max(...ring.r) + Math.hypot(ring.cx, ring.cz);
+    const widest = Math.max(...ring.r); // the tube is centred on the ring's own centre, so its offset needs no allowance
     return { y, r: Math.max(equivalent, widest) + FABRIC, cx: ring.cx, cz: ring.cz };
   });
   const capRing = rings[rings.length - 1]!;

@@ -24,9 +24,13 @@ import {
   type LoftMesh,
 } from './bodyGeometry';
 
-export const RADIAL = 64;
-const COS = Float64Array.from({ length: RADIAL }, (_, k) => Math.cos((2 * Math.PI * k) / RADIAL));
-const SIN = Float64Array.from({ length: RADIAL }, (_, k) => Math.sin((2 * Math.PI * k) / RADIAL));
+import { COS, RADIAL, SIN, ringPerimeter, ringRadiusAt, ringWidth } from './ringMath';
+import { recedeFace, smoothHeadRings } from './headSmooth';
+import { smoothTorsoJoins } from './torsoSmooth';
+import { bustFieldAt, bustShareOf, composeRing, regionFields, regionKernels, regionSetupFor, solveControl } from './bodyRegions';
+
+// the ring maths lives in ringMath.ts (the regional morphs need it too); everything else imports it from here
+export { RADIAL, ringPerimeter, ringRadiusAt, ringWidth };
 
 // --- template data -----------------------------------------------------------------------------------------------
 
@@ -79,9 +83,22 @@ export interface BodyTemplate {
   head: { cy: number; ry: number; rx: number; rz: number; cz: number; rings: TemplateRing[] };
 }
 
+/**
+ * The sculpted template with a smooth, featureless face that sticks out little (a mannequin's head), see headSmooth.ts,
+ * and without the line round the chest where the torso's two slicings meet, see torsoSmooth.ts.
+ */
+function smoothed(template: BodyTemplate): BodyTemplate {
+  const lm = template.landmarks;
+  return {
+    ...template,
+    torso: { ...template.torso, rings: smoothTorsoJoins(template.torso.rings, lm.chest, lm.shoulder) },
+    head: { ...template.head, rings: recedeFace(smoothHeadRings(template.head.rings)) },
+  };
+}
+
 export const TEMPLATES: Record<'female' | 'male', BodyTemplate> = {
-  female: femaleJson as unknown as BodyTemplate,
-  male: maleJson as unknown as BodyTemplate,
+  female: smoothed(femaleJson as unknown as BodyTemplate),
+  male: smoothed(maleJson as unknown as BodyTemplate),
 };
 
 // --- ring helpers ------------------------------------------------------------------------------------------------
@@ -92,38 +109,6 @@ export interface Ring {
   cx: number;
   cz: number;
   r: number[];
-}
-
-/** Perimeter of the ring's polygon, cm: the quantity the girth sliders set. */
-export function ringPerimeter(r: ArrayLike<number>): number {
-  let sum = 0;
-  for (let k = 0; k < RADIAL; k++) {
-    const k2 = (k + 1) % RADIAL;
-    sum += Math.hypot(r[k]! * COS[k]! - r[k2]! * COS[k2]!, r[k]! * SIN[k]! - r[k2]! * SIN[k2]!);
-  }
-  return sum;
-}
-
-/** Distance between the ring's extreme points in x, cm. */
-export function ringWidth(r: ArrayLike<number>): number {
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (let k = 0; k < RADIAL; k++) {
-    const x = r[k]! * COS[k]!;
-    if (x < lo) lo = x;
-    if (x > hi) hi = x;
-  }
-  return hi - lo;
-}
-
-/** Outline radius at a given angle (radians, 0 = +x, pi/2 = front), by linear interpolation between samples. */
-export function ringRadiusAt(r: ArrayLike<number>, angle: number): number {
-  const turns = ((angle / (2 * Math.PI)) % 1 + 1) % 1;
-  const f = turns * RADIAL;
-  const k = Math.floor(f);
-  const a = r[k % RADIAL]!;
-  const b = r[(k + 1) % RADIAL]!;
-  return a + (b - a) * (f - k);
 }
 
 /** The ring at height y, interpolated between neighbours (clamped at the ends). Rings must be sorted by y. */
@@ -167,17 +152,29 @@ function lateralEdges(ring: Ring): [number, number] {
   return [lo, hi];
 }
 
-/** The ring stretched by g in x about its innermost edge (which stays where it is); the outline is resampled. */
-function stretchLaterally(ring: Ring, g: number): Ring {
-  if (g === 1) return ring;
-  const [inner] = lateralEdges(ring);
-  const r = new Array<number>(RADIAL);
-  for (let k = 0; k < RADIAL; k++) {
-    // the point at output angle k came from the point at angle phi: stretching x by g turns phi into k
-    const phi = Math.atan2(g * SIN[k]!, COS[k]!);
-    r[k] = ringRadiusAt(ring.r, phi) * Math.hypot(g * Math.cos(phi), Math.sin(phi));
-  }
-  return { y: ring.y, cx: inner + (ring.cx - inner) * g, cz: ring.cz, r };
+/**
+ * The radii (from `leg`'s own centre) of the part of the `pelvis` outline that belongs to this leg, `clearance` cm inside
+ * it: each ray from the leg's centre runs to the pelvis' outline, or, on the side facing the other leg, to the plane
+ * x = innerX (the leg's inner edge), whichever comes first. A leg whose centre is not inside the pelvis keeps its radii.
+ */
+function pelvisHalf(leg: Ring, pelvis: Ring, innerX: number, clearance: number): number[] {
+  const inside = (t: number, k: number): boolean => {
+    const x = leg.cx + t * COS[k]! - pelvis.cx;
+    const z = leg.cz + t * SIN[k]! - pelvis.cz;
+    return Math.hypot(x, z) <= ringRadiusAt(pelvis.r, Math.atan2(z, x)) - clearance;
+  };
+  return leg.r.map((own, k) => {
+    if (!inside(0, k)) return own;
+    let lo = 0;
+    let hi = 60;
+    for (let i = 0; i < 26; i++) {
+      const mid = (lo + hi) / 2;
+      if (inside(mid, k)) lo = mid;
+      else hi = mid;
+    }
+    const towardsMidline = COS[k]! < -1e-9 ? (leg.cx - innerX) / -COS[k]! : Infinity;
+    return Math.min(lo, towardsMidline);
+  });
 }
 
 /** The largest scale (at most 1) at which `ring`, scaled about its own centre, lies inside `outer`'s outline. */
@@ -213,6 +210,15 @@ function nearestIndex(ys: readonly number[], y: number): number {
 const LEG_CLOSING = 0.6;
 /** Gap kept between the inner edges of the two legs, cm (half on each side). */
 const LEG_GAP = 0.6;
+/** How far from the midline, past the gap between the legs, the crotch dome fades out into the pelvis' own outline, cm. */
+const CROTCH_SPAN = 2.5;
+/** The dome continues the outline's slope measured over this many cm above the pelvis' lowest ring, by at most DOME_REACH cm. */
+const DOME_SLOPE_SPAN = 3;
+const DOME_REACH = 0.8;
+/** The most the pelvis' outline is carried on below its rim for the legs to follow, cm. */
+const LEG_REACH = 1.2;
+/** Height above the pelvis' rim over which a leg sinks from its outline to PLUG_CLEARANCE inside it, cm. */
+const DOME_SINK_SPAN = 1;
 /** Rings that close the pelvis below its lowest measured ring: [distance below it, scale], cm. */
 const CROTCH_DOME: ReadonlyArray<readonly [number, number]> = [
   [0.9, 0.95],
@@ -237,10 +243,20 @@ const HAND_TIP: ReadonlyArray<readonly [number, number]> = [
 ];
 /** How far inside the pelvis' outline the top of each leg is kept, cm. */
 const PLUG_CLEARANCE = 0.2;
-/** Height over which the top of a leg flares out to the pelvis' outline, cm, and the most it may widen. */
-const LEG_FLARE = 3.5;
-const MIN_LEG_FLARE = 0.8;
-const MAX_LEG_FLARE = 1.3;
+/** Where the arm's shoulder cap starts leaning in towards the torso (cm above the arm's top ring), and how far it leans, cm. */
+const CAP_LEAN_FROM = 3.5;
+const CAP_LEAN = 1;
+/** Height over which the top of a leg moves to the pelvis' outline, cm. */
+const LEG_BLEND = 6;
+/** How far down from where the leg's top starts to follow the pelvis the thigh's widest outline is looked for, cm. */
+const THIGH_SEARCH = 3;
+/** How much narrower than the thigh the pelvis' rim may stay (see where it is used), cm. */
+const THIGH_SLACK = 0.5;
+/** Height above the rim over which the lift of the pelvis' sides fades out, and the same below the hip ring, cm. */
+const THIGH_REACH = 6;
+const THIGH_FADE = 3;
+/** How much wider than allowed the thigh is when the pelvis' sides no longer narrow below its rim at all, cm. */
+const SIDES_KEPT_AT = 1;
 /** Template height above the foot's top over which the leg's scale takes over from the foot's, cm. */
 const FOOT_FADE = 6;
 /** Distance along the hand over which its scale moves from the wrist's to the body's, cm. */
@@ -272,10 +288,25 @@ export interface BodyModel {
   scale: number;
   /** Where the legs part (the template's crotch landmark, moved by layoutY). */
   crotchY: number;
+  /** Height of the last ring of each leg that is its own surface; the rings above it are plugs sunk inside the pelvis. */
+  legSeamY: number;
+  /**
+   * What each girth slider did to the torso (see bodyRegions.ts): the region's amount (the bust as a multiple of the
+   * sculpt's own, the belly and the hips in cm out of the ring) and the scale of the frame (ribs, back, pelvis) there.
+   */
+  morph: {
+    bust: { amount: number; frame: number };
+    belly: { amount: number; frame: number };
+    hip: { amount: number; frame: number };
+    /** The chest girth the build follows: the chest with the sculpt's own bust on the current frame, cm. */
+    chestFrame: number;
+    /** The girths the look-only parts have (the sizes given, or what the build gives them), cm. */
+    parts: { upperArm: number; neck: number; calf: number };
+  };
 }
 
-function defaultShoulderWidth(p: BodyParams): number {
-  return 2 * ellipseSemiAxes(p.chest * 1.02 + 4, SHOULDER_ASPECT).a;
+function defaultShoulderWidth(chest: number): number {
+  return 2 * ellipseSemiAxes(chest * 1.02 + 4, SHOULDER_ASPECT).a;
 }
 
 type Keys = ReadonlyArray<readonly [number, number]>;
@@ -430,29 +461,57 @@ export function buildBodyModel(p: BodyParams): BodyModel {
   const lm = t.landmarks;
   const warp = heightMap(p, t);
 
-  // ---- torso: scale each ring so the measured rings hit their slider values exactly
+  // ---- torso: the bust, the belly and the hips each take their share of a change in their girth (see bodyRegions.ts),
+  // the ribs, the back and the pelvis a small one, and each measured ring still hits its slider value exactly
   const tr = t.torso.rings;
   const ys = tr.map((r) => r.y);
-  const controls: Array<{ y: number; scale: number }> = [];
+  const fields = regionFields(t);
+  const kernels = regionKernels(t, fields.ys, p.shape);
+  const setup = regionSetupFor(t.sex);
+  const iHip = nearestIndex(ys, lm.hip);
+  const iWaist = nearestIndex(ys, lm.waist);
+  const iChest = nearestIndex(ys, lm.chest);
+  const bustShare = bustShareOf(setup, p.shape?.bustFullness);
+  const bust = solveControl(fields.flat[iChest]!, fields.bust[iChest]!, 1, p.chest, bustShare, setup.limits.bust);
+  const belly = solveControl(fields.flat[iWaist]!, kernels.belly[iWaist]!, 0, p.waist, setup.share.belly, setup.limits.belly);
+  const hips = solveControl(fields.flat[iHip]!, kernels.hip[iHip]!, 0, p.hip, setup.share.hip, setup.limits.hip);
+  // the girth of the chest with the sculpt's own bust on this frame: what the arms and the neck follow, so that a
+  // bigger bust does not make them thicker
+  const chestFrame = ringPerimeter(composeRing(fields.flat[iChest]!, fields.bust[iChest]!, bust.frame, 1));
+
+  const controls: Array<{ y: number; scale: number }> = [
+    { y: ys[iHip]!, scale: hips.frame },
+    { y: ys[iWaist]!, scale: belly.frame },
+    { y: ys[iChest]!, scale: bust.frame },
+  ];
   const control = (landmark: number, measured: (r: number[]) => number, target: number): void => {
     const ring = tr[nearestIndex(ys, landmark)]!;
     controls.push({ y: ring.y, scale: target / measured(ring.r) });
   };
-  control(lm.hip, ringPerimeter, p.hip);
-  control(lm.waist, ringPerimeter, p.waist);
-  control(lm.chest, ringPerimeter, p.chest);
-  control(lm.shoulder, ringWidth, p.shoulder ?? defaultShoulderWidth(p));
-  control(lm.neckBase, ringPerimeter, p.chest * NECK_OF_CHEST);
+  control(lm.shoulder, ringWidth, p.shoulder ?? defaultShoulderWidth(chestFrame));
+  const neckGirth = p.parts?.neck ?? chestFrame * NECK_OF_CHEST;
+  control(lm.neckBase, ringPerimeter, neckGirth);
+  controls.sort((a, b) => a.y - b.y);
   const torsoScale = makeInterpolator(
     controls.map((c) => c.y),
     controls.map((c) => c.scale),
   );
-  const torso = tr.map((ring) => scaled(ring, warp(ring.y), torsoScale(ring.y)));
-  const pelvisScale = torsoScale(tr[0]!.y);
-  // the pelvis closes below into a rounded crotch that fills the gap between the thighs
-  const pelvisBottom = torso[0]!;
-  for (const [dy, s] of CROTCH_DOME) torso.unshift(scaled(tr[0]!, pelvisBottom.y - dy, pelvisScale * s));
-  torso.sort((a, b) => a.y - b.y);
+  const torso = tr.map((ring, i): Ring => {
+    const f = torsoScale(ring.y);
+    const flat = fields.flat[i]!;
+    const bustField = bustFieldAt(fields, i, bust.amount, p.shape?.bustDrop);
+    const bellyField = kernels.belly[i]!;
+    const hipField = kernels.hip[i]!;
+    const r = new Array<number>(RADIAL);
+    for (let k = 0; k < RADIAL; k++) {
+      const frame = f * flat[k]!;
+      r[k] = Math.max(0.3 * frame, frame + bust.amount * bustField[k]! + belly.amount * bellyField[k]! + hips.amount * hipField[k]!);
+    }
+    return { y: warp(ring.y), cx: ring.cx, cz: ring.cz, r };
+  });
+  // how wide the pelvis has become, which is what the legs' spacing follows
+  const pelvisScale = ringWidth(torso[0]!.r) / ringWidth(tr[0]!.r);
+  let pelvisBottom = torso[0]!;
 
   // ---- legs: the thigh sets the scale, the ankle follows part of the way, and the top joins the pelvis smoothly
   const k = p.heightCm / t.height;
@@ -462,9 +521,12 @@ export function buildBodyModel(p: BodyParams): BodyModel {
   const thighRing = lr[nearestIndex(lr.map((r) => r.y), lm.thigh)]!;
   const thighScale = p.thigh / ringPerimeter(thighRing.r);
   const ankleScale = 1 + (thighScale - 1) * ANKLE_FOLLOW;
+  // the calf follows the thigh unless it has a size of its own
+  const calfRing = lr[nearestIndex(lr.map((r) => r.y), lm.calf)]!;
+  const calfScale = p.parts?.calf !== undefined ? p.parts.calf / ringPerimeter(calfRing.r) : thighScale;
   const legScale = makeInterpolator(
-    [footTop, lm.calf, thighRing.y, lr[lr.length - 1]!.y],
-    [ankleScale, thighScale, thighScale, (thighScale + pelvisScale) / 2],
+    [footTop, calfRing.y, thighRing.y, lr[lr.length - 1]!.y],
+    [ankleScale, calfScale, thighScale, (thighScale + pelvisScale) / 2],
   );
   const legL: Ring[] = lr.map((ring) => {
     // the foot follows the body's height, not the thigh slider; the ankle blends between the two
@@ -482,18 +544,87 @@ export function buildBodyModel(p: BodyParams): BodyModel {
     if (innerEdge < LEG_GAP / 2) out.cx += LEG_GAP / 2 - innerEdge;
     return out;
   });
-  // the top of each leg flares outwards (the inner edge stays put) until its outer edge meets the pelvis' outline,
-  // so the hip flows into the thigh instead of stepping in under the pelvis
+  // A thigh that is wider than the pelvis is at its rim (a full thigh under a hip that tapers fast) would leave a groove under
+  // the hip: the outline runs in to the rim, where the leg is made to match the pelvis, and out again to the thigh. So the
+  // pelvis' sides are lifted at the rim until the thigh is at most THIGH_SLACK wider (a groove that shallow is not seen, and
+  // the sculpt's own bodies have one), and the lift fades out upwards over THIGH_REACH cm, and over the last THIGH_FADE cm
+  // below the hip ring, which carries the girth and is left alone. "The thigh" is the leg just below where its top starts
+  // to follow the pelvis (the rings above that are about to be matched to the pelvis, whatever width they have).
+  const blendStart = Math.max(legL[legL.length - 1]!.y - LEG_BLEND, layoutY(p, H.thigh) + 1);
+  let thighEdge = -Infinity;
+  for (const leg of legL) {
+    if (leg.y <= blendStart && leg.y >= blendStart - THIGH_SEARCH) thighEdge = Math.max(thighEdge, lateralEdges(leg)[1]);
+  }
+  const need = thighEdge - THIGH_SLACK - lateralEdges(pelvisBottom)[1];
+  if (need > 0) {
+    const hipRingY = torso[iHip]!.y;
+    for (let i = 0; i < iHip; i++) {
+      const ring = torso[i]!;
+      const up = Math.min(1, (ring.y - pelvisBottom.y) / THIGH_REACH);
+      const near = Math.min(1, Math.max(0, (hipRingY - ring.y) / THIGH_FADE));
+      const lift = need * (1 - up * up * (3 - 2 * up)) * near * near * (3 - 2 * near);
+      if (lift > 0) torso[i] = { ...ring, r: ring.r.map((v, k) => v + lift * Math.abs(COS[k]!) ** 3) };
+    }
+    pelvisBottom = torso[0]!;
+  }
+  // The pelvis closes below into a rounded crotch that fills the gap between the thighs. Its rings go on down the way the
+  // pelvis' outline is heading (so the hip and the groin keep their slope to the rim, and no vertical band shows there),
+  // and only the middle closes in: from CROTCH_SPAN cm out of the midline the dome keeps the pelvis' outline, which the
+  // thighs carry on.
+  const above = ringAt(torso, pelvisBottom.y + DOME_SLOPE_SPAN);
+  // (a pelvis that flares upwards narrows below its rim; where the thighs are wider than the pelvis it does not at the
+  // sides, or the thighs would stick out from under it: `sidesKept` is how much of that narrowing is taken off there)
+  const sidesKept = Math.min(1, Math.max(0, need / SIDES_KEPT_AT));
+  for (const [dy, s] of CROTCH_DOME) {
+    const down = dy / DOME_SLOPE_SPAN;
+    const grow = (v: number, vAbove: number, lo: number, side = 0): number => {
+      const d = Math.max(-DOME_REACH, Math.min(DOME_REACH, (v - vAbove) * down));
+      return Math.max(lo, v + (d < 0 ? d * (1 - side * sidesKept) : d));
+    };
+    const dome: Ring = {
+      y: pelvisBottom.y - dy,
+      cx: pelvisBottom.cx,
+      cz: grow(pelvisBottom.cz, above.cz, -Infinity),
+      r: pelvisBottom.r.map((v, k) => grow(v, above.r[k]!, 0.3 * v, Math.abs(COS[k]!) ** 3)),
+    };
+    dome.r = dome.r.map((v, k) => {
+      const away = Math.min(1, Math.max(0, (Math.abs(pelvisBottom.cx + pelvisBottom.r[k]! * COS[k]!) - LEG_GAP) / CROTCH_SPAN));
+      return v * (s + (1 - s) * away * away * (3 - 2 * away));
+    });
+    torso.unshift(dome);
+  }
+  torso.sort((a, b) => a.y - b.y);
+  const rimY = torso[0]!.y;
+
+  // The top of each leg runs on into the pelvis: over its last LEG_BLEND cm its outline moves to the pelvis' own (the half
+  // of it that belongs to this leg), so the surface of the hip carries on into the thigh and the two meet along a line
+  // where they are one surface, not at a step or a crease. The inner edge stays put. Level with the pelvis' rim the leg
+  // is exactly on its outline; above that it sinks PLUG_CLEARANCE inside it, so neither surface flickers through the other.
+  // Below the rim the pelvis' outline goes on the way it was heading (the belly's curve into the thigh, say), fading out
+  // over LEG_BLEND cm, so that the leg runs on from the torso's slope and the two do not meet at a kink.
+  const rimRing = torso[0]!;
+  const aboveRim = ringAt(torso, rimY + DOME_SLOPE_SPAN);
+  const pelvisBelow = (y: number): Ring => {
+    const d = rimY - y;
+    if (d <= 0) return ringAt(torso, y);
+    const f = Math.min(1, d / LEG_BLEND);
+    const along = (d * (1 - f * f * (3 - 2 * f))) / DOME_SLOPE_SPAN;
+    const go = (v: number, vAbove: number, side = 0): number => {
+      const d = Math.max(-LEG_REACH, Math.min(LEG_REACH, (v - vAbove) * along));
+      return v + (d < 0 ? d * (1 - side * sidesKept) : d); // not narrower at the sides, as with the dome
+    };
+    return { y, cx: rimRing.cx, cz: go(rimRing.cz, aboveRim.cz), r: rimRing.r.map((v, k) => Math.max(0.3 * v, go(v, aboveRim.r[k]!, Math.abs(COS[k]!) ** 3))) };
+  };
   const topY = legL[legL.length - 1]!.y;
-  const flareFrom = Math.max(topY - LEG_FLARE, layoutY(p, H.thigh) + 0.5);
-  const pelvisEdge = lateralEdges(pelvisBottom)[1] - PLUG_CLEARANCE;
-  const [topInner, topOuter] = lateralEdges(legL[legL.length - 1]!);
-  const flareTop = Math.min(MAX_LEG_FLARE, Math.max(MIN_LEG_FLARE, (pelvisEdge - topInner) / (topOuter - topInner)));
+  const blendFrom = Math.max(topY - LEG_BLEND, layoutY(p, H.thigh) + 1);
   for (let i = 0; i < legL.length; i++) {
     const ring = legL[i]!;
-    if (ring.y <= flareFrom) continue;
-    const u = Math.min(1, (ring.y - flareFrom) / (topY - flareFrom));
-    legL[i] = stretchLaterally(ring, 1 + (flareTop - 1) * u * u * (3 - 2 * u));
+    if (ring.y <= blendFrom) continue;
+    const u = Math.min(1, (ring.y - blendFrom) / (topY - blendFrom));
+    const w = u * u * (3 - 2 * u);
+    const sink = Math.min(1, Math.max(0, (ring.y - rimY) / DOME_SINK_SPAN));
+    const target = pelvisHalf(ring, pelvisBelow(ring.y), lateralEdges(ring)[0], PLUG_CLEARANCE * sink * sink * (3 - 2 * sink));
+    legL[i] = { ...ring, r: ring.r.map((v, k) => v + (target[k]! - v) * w) };
   }
   const legTop = legL[legL.length - 1]!;
   // continue the legs up into the pelvis; the sole rests on the floor
@@ -511,7 +642,8 @@ export function buildBodyModel(p: BodyParams): BodyModel {
   const ar = t.arm.rings;
   const upperIndex = nearestIndex(ar.map((r) => r.t), 0.28 * t.arm.length);
   const upper = ar[upperIndex]!;
-  const armScaleAtUpper = (UPPER_ARM_OF_CHEST * p.chest) / ringPerimeter(upper.r);
+  const upperArmGirth = p.parts?.upperArm ?? UPPER_ARM_OF_CHEST * chestFrame;
+  const armScaleAtUpper = upperArmGirth / ringPerimeter(upper.r);
   const armWeight = makeInterpolator([0, 0.5 * t.arm.length, t.arm.length], [1, 1, WRIST_FOLLOW]);
   const lengthScale = armLength(p) / t.arm.handT;
   const wristScale = 1 + (armScaleAtUpper - 1) * WRIST_FOLLOW;
@@ -530,7 +662,13 @@ export function buildBodyModel(p: BodyParams): BodyModel {
   // the top of the arm is a rounded cap (the deltoid) that rises above the pivot to the shoulder's top, so the
   // shoulder's outline runs on into the arm without a corner
   const armPlug: Array<[number, number]> = [[1.5, 0.97], [3.2, 0.93], [5, 0.86], [6.4, 0.74], [7.4, 0.58], [8, 0.4]];
-  for (const [dy, s] of armPlug) armL.unshift(scaled(armTop, armTop.y + dy, s));
+  const capTop = armPlug[armPlug.length - 1]![0];
+  for (const [dy, s] of armPlug) {
+    // the cap leans in towards the torso as it rises, so that its top closes inside the shoulder and no flat shelf of it
+    // sticks out past the shoulder's wall
+    const u = Math.min(1, Math.max(0, (dy - CAP_LEAN_FROM) / (capTop - CAP_LEAN_FROM)));
+    armL.unshift({ ...scaled(armTop, armTop.y + dy, s), cx: armTop.cx - CAP_LEAN * u * u * (3 - 2 * u) });
+  }
   armL.reverse(); // ascending y: the wrist first
   const armR = armL.map(mirror);
 
@@ -571,6 +709,14 @@ export function buildBodyModel(p: BodyParams): BodyModel {
     head,
     scale: k,
     crotchY: warp(lm.crotch),
+    legSeamY: legTop.y,
+    morph: {
+      bust: { amount: bust.amount, frame: bust.frame },
+      belly: { amount: belly.amount, frame: belly.frame },
+      hip: { amount: hips.amount, frame: hips.frame },
+      chestFrame,
+      parts: { upperArm: upperArmGirth, neck: neckGirth, calf: calfScale * ringPerimeter(calfRing.r) },
+    },
   };
 }
 

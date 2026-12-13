@@ -25,6 +25,32 @@ export interface BodyParams {
   backLength?: number;
   /** Leg length, cm: waist to ankle. Default: the layout's own proportion of height. */
   legLength?: number;
+  /** Fine shape controls, like a character creator's (see BodyShape). Absent: the sculpt as it is. */
+  shape?: BodyShape;
+  /** Sizes of parts that are not in any size chart, cm of girth (see BodyParts). Absent: they follow the build. */
+  parts?: BodyParts;
+}
+
+/**
+ * Shape controls: each -1..1, 0 = as sculpted. They move girth between parts of the body and never change a girth
+ * slider's value: the chest, waist and hip stay exactly what the sliders say (see bodyRegions.ts).
+ */
+export interface BodyShape {
+  /** How much of the chest girth the breasts carry rather than the ribs and back: -1 a broad frame, +1 all bust. */
+  bustFullness?: number;
+  /** -1 lifted and round, +1 low and hanging. */
+  bustDrop?: number;
+  /** Where the belly is fullest: -1 high (above the navel), +1 low. */
+  bellyHeight?: number;
+  /** How the hips' girth is shared between the sides and the seat: -1 all side, +1 a full seat. */
+  seat?: number;
+}
+
+/** Look-only sizes (the fit engine has no zone for them), cm of girth. Absent: they follow the build. */
+export interface BodyParts {
+  upperArm?: number;
+  neck?: number;
+  calf?: number;
 }
 
 /** One cross-section: girth (cm) and width:depth aspect ratio of the ellipse. */

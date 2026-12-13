@@ -61,6 +61,8 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 .sliders .small-title { margin: 6px 0 -2px; color: var(--muted); }
 .slider { display: grid; grid-template-columns: 84px 1fr 62px; align-items: center; gap: 10px; font-size: 13px; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.slider output.auto { color: var(--muted); font-weight: 400; }
+#detail-reset { margin-top: 10px; }
 input[type='range'] { width: 100%; accent-color: var(--accent); }
 
 .chart-wrap { overflow-x: auto; }

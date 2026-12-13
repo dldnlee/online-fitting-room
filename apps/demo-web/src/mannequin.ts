@@ -12,6 +12,7 @@ import {
   type LoftMesh,
 } from './bodyGeometry';
 import { buildBodyModel, profileLoft, type BodyModel } from './bodyModel';
+import { PART, fitSkin, parseSkin, registerSkin, skinFor, smoothNormals, type Skin, type SkinSex } from './skin';
 import { buildShellEdges, buildShellHalf, buildSleeve, topFrame, type GarmentSpec, type ShellMesh, type TopFrame, type TubeMesh } from './garment';
 import { bakeTexture, type GarmentPhoto } from './garmentImage';
 
@@ -26,13 +27,81 @@ export interface GarmentInput {
 
 const CM = 0.01; // scene units are metres; geometry is built in cm
 
-function toGeometry(mesh: LoftMesh, colors?: Float32Array): THREE.BufferGeometry {
+/**
+ * A loft's mesh, with its normals taken from the wall alone. The two end caps share their vertices with the first and
+ * last ring, so counting them in would tilt the normals of those rings (towards down at the bottom of a torso, say) and
+ * show as a dark or bright line wherever one part's end meets the next one's surface: round the hip, at the shoulder.
+ * Rings above `visibleTopY` (the part of a leg that sinks into the pelvis) are left out too, for the same reason: they
+ * slope inwards, and would tilt the normals of the last ring that shows.
+ */
+function toGeometry(mesh: LoftMesh, colors?: Float32Array, visibleTopY = Infinity): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
   if (colors) g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+  const n = mesh.radial;
+  const rings = (mesh.positions.length / 3 - 2) / n;
+  let seen = rings - 1; // the last ring whose normals come from the wall
+  while (seen > 0 && mesh.ys[seen * n]! > visibleTopY + 1e-4) seen--;
+  const wallIndices = seen * n * 6; // the quads between the rings come first, the caps after them
+  g.setIndex(new THREE.BufferAttribute(mesh.indices.subarray(0, wallIndices), 1));
   g.computeVertexNormals();
+  const normal = g.getAttribute('normal') as THREE.BufferAttribute;
+  // the rings above it (hidden) take its normals; the cap's two centres lie on no wall face: down and up
+  for (let i = seen + 1; i < rings; i++) {
+    for (let k = 0; k < n; k++) normal.setXYZ(i * n + k, normal.getX(seen * n + k), normal.getY(seen * n + k), normal.getZ(seen * n + k));
+  }
+  normal.setXYZ(rings * n, 0, -1, 0);
+  normal.setXYZ(rings * n + 1, 0, 1, 0);
+  g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
   return g;
+}
+
+/**
+ * Fetch the Blender-made skins (public/models/*.glb). A skin that cannot be had is not an error: the mannequin is then
+ * built from the separate lofts, as before.
+ */
+export async function loadSkins(baseUrl: string = import.meta.env.BASE_URL): Promise<void> {
+  await Promise.all(
+    (['female', 'male'] as const satisfies readonly SkinSex[]).map(async (sex) => {
+      try {
+        const response = await fetch(`${baseUrl}models/${sex}.glb`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        registerSkin(sex, parseSkin(await response.arrayBuffer(), sex));
+      } catch (error) {
+        console.warn(`The ${sex} skin could not be loaded; the mannequin is built from its parts instead.`, error);
+      }
+    }),
+  );
+}
+
+/** The skin's mesh for a posed body: one welded surface, its normals taken across every joint. */
+function skinGeometry(skin: Skin, positions: Float32Array, colors: Float32Array): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  g.setIndex(new THREE.BufferAttribute(skin.indices.slice(), 1));
+  g.computeVertexNormals();
+  smoothNormals(skin, (g.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array);
+  return g;
+}
+
+/** Zone colours for the skin: arms by the sleeve (height below the shoulder pivot), the rest by height, the head plain. */
+function skinColors(skin: Skin, heights: Float32Array, p: BodyParams, verdicts: ZoneVerdicts): Float32Array {
+  const bands = zoneBandsFor(p);
+  const body = [...bands.torso, ...bands.leg];
+  const sleeve = [sleeveBand(p)];
+  const out = new Float32Array(skin.count * 3);
+  for (let v = 0; v < skin.count; v++) {
+    const part = skin.part[v]!;
+    const [r, g, b] =
+      part === PART.head
+        ? NEUTRAL
+        : zoneColorAt(heights[v]!, p.heightCm, part === PART.armL || part === PART.armR ? sleeve : body, verdicts);
+    out[v * 3] = r;
+    out[v * 3 + 1] = g;
+    out[v * 3 + 2] = b;
+  }
+  return out;
 }
 
 function colorsFor(mesh: LoftMesh, heightCm: number, bands: readonly Band[], verdicts: ZoneVerdicts): Float32Array {
@@ -199,32 +268,42 @@ export class Mannequin {
     const H = p.heightCm;
     const bands = zoneBandsFor(p); // follow the body when leg / back length stretch it
     const model = buildBodyModel(p);
+    const angle = armAngleRad(p);
+    const skin = skinFor(p.sex);
 
-    // torso, neck included (coloured by chest / waist / hip / shoulder)
-    const torso = profileLoft(model.torso);
-    this.parts.add(new THREE.Mesh(toGeometry(torso, colorsFor(torso, H, bands.torso, this.verdicts)), this.zoned));
+    if (skin) {
+      // one welded surface, made in Blender, that follows the rings (see skin.ts)
+      const heights = new Float32Array(skin.count);
+      const positions = fitSkin(skin, model, angle, heights);
+      this.parts.add(new THREE.Mesh(skinGeometry(skin, positions, skinColors(skin, heights, p, this.verdicts)), this.zoned));
+    } else {
+      // torso, neck included (coloured by chest / waist / hip / shoulder)
+      const torso = profileLoft(model.torso);
+      this.parts.add(new THREE.Mesh(toGeometry(torso, colorsFor(torso, H, bands.torso, this.verdicts)), this.zoned));
 
-    // legs, feet included (coloured by thigh)
-    for (const rings of [model.legL, model.legR]) {
-      const legMesh = profileLoft(rings);
-      this.parts.add(new THREE.Mesh(toGeometry(legMesh, colorsFor(legMesh, H, bands.leg, this.verdicts)), this.zoned));
+      // legs, feet included (coloured by thigh)
+      for (const rings of [model.legL, model.legR]) {
+        const legMesh = profileLoft(rings);
+        this.parts.add(new THREE.Mesh(toGeometry(legMesh, colorsFor(legMesh, H, bands.leg, this.verdicts), model.legSeamY), this.zoned));
+      }
+
+      // head
+      this.parts.add(new THREE.Mesh(toGeometry(profileLoft(model.head.rings)), this.plain));
     }
 
-    // head
-    this.parts.add(new THREE.Mesh(toGeometry(profileLoft(model.head.rings)), this.plain));
-
-    // arms, hands included, swing out from the shoulder pivot (coloured by sleeve)
-    const angle = armAngleRad(p);
+    // arms swing out from the shoulder pivot; the garment's sleeves hang from these (without a skin they carry the arm too)
     const arms: THREE.Group[] = [];
     for (const [rings, side] of [
       [model.armL, 1],
       [model.armR, -1],
     ] as const) {
-      const armMesh = profileLoft(rings);
       const arm = new THREE.Group();
       arm.position.set(side * model.pivot.x, model.pivot.y, model.pivot.z);
       arm.rotation.z = side * angle;
-      arm.add(new THREE.Mesh(toGeometry(armMesh, colorsFor(armMesh, H, [sleeveBand(p)], this.verdicts)), this.zoned));
+      if (!skin) {
+        const armMesh = profileLoft(rings);
+        arm.add(new THREE.Mesh(toGeometry(armMesh, colorsFor(armMesh, H, [sleeveBand(p)], this.verdicts)), this.zoned));
+      }
       this.parts.add(arm);
       arms.push(arm);
     }
