@@ -26,7 +26,10 @@ const SLIDERS: Array<{ key: BodyKey; min: number; max: number; group: SliderGrou
 /** Fine shape controls (-100..100 %, 0 = as sculpted) and look-only part girths (cm). See bodyGeometry.ts. */
 type ShapeKey = keyof BodyShape;
 type PartKey = keyof BodyParts;
-const SHAPE_SLIDERS: readonly ShapeKey[] = ['bustFullness', 'bustDrop', 'bellyHeight', 'seat'];
+const SHAPE_SLIDERS: readonly ShapeKey[] = ['muscle', 'bustFullness', 'bustDrop', 'belly', 'bellyHeight', 'seat'];
+/** The controls each mannequin has: the blend-shape body has muscle and belly fullness, the ring one a belly height. */
+const MORPH_ONLY: readonly ShapeKey[] = ['muscle', 'belly'];
+const RING_ONLY: readonly ShapeKey[] = ['bellyHeight'];
 const PART_SLIDERS: Array<{ key: PartKey; min: number; max: number }> = [
   { key: 'upperArm', min: 18, max: 50 },
   { key: 'neck', min: 26, max: 50 },
@@ -70,7 +73,7 @@ const state: State = {
   heightCm: 165,
   weightKg: 58,
   body: { chest: 86, waist: 71, hip: 93, thigh: 54, shoulder: 39, sleeve: 53, backLength: 38, legLength: 95 },
-  shape: { bustFullness: 0, bustDrop: 0, bellyHeight: 0, seat: 0 },
+  shape: { muscle: 0, bustFullness: 0, bustDrop: 0, belly: 0, bellyHeight: 0, seat: 0 },
   parts: {},
   products: [],
   productId: '',
@@ -325,9 +328,13 @@ function buildDetailSliders(): void {
 }
 
 /** Show the part girths: the user's own, or (greyed) what the build gives the part. */
+/** The part girths of the last body the blend-shape solver gave back (what the parts have when left to the build). */
+let solvedParts: { upperArm: number; neck: number; calf: number } | null = null;
+
 function syncParts(): void {
   if (partEls.size === 0) return;
-  const auto = buildBodyModel(bodyParams()).morph.parts;
+  const auto = stage.mannequin.usesMorph ? solvedParts : buildBodyModel(bodyParams()).morph.parts;
+  if (!auto) return;
   for (const [key, el] of partEls) {
     const own = state.parts[key];
     const value = own ?? auto[key];
@@ -604,7 +611,17 @@ async function main(): Promise<void> {
   wireInputs();
   applyLocale();
   stage.frame(state.heightCm);
-  await loadSkins(); // the Blender-made body; without it the mannequin is built from its parts
+  stage.mannequin.onDressed = (body) => {
+    solvedParts = { upperArm: body.measured.upperArm, neck: body.measured.neck, calf: body.measured.calf };
+    syncParts();
+  };
+  // the blend-shape body; without it, the Blender-made skin over the rings; without that, the rings alone
+  const morph = await stage.mannequin.startMorph();
+  if (!morph) await loadSkins();
+  for (const [key, el] of shapeEls) {
+    const shown = morph ? !RING_ONLY.includes(key) : !MORPH_ONLY.includes(key);
+    el.input.closest('.slider')?.toggleAttribute('hidden', !shown);
+  }
   refreshMannequin();
 
   try {

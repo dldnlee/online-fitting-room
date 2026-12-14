@@ -11,7 +11,7 @@ Built from the business plan *마네핏(ManeFit, 가칭) 사업기획서 v2*. Pr
 |---|---|
 | `packages/fit-engine` | Pure TypeScript library: size chart + body measurements → ease per zone, verdicts, recommended size, ko/en explanations. Placeholder height/weight → body estimator. No I/O. |
 | `apps/api` | Fit API (Hono + zod). `POST /v1/fit`, `POST /v1/body/estimate`, `GET /v1/samples`, `GET /health`. |
-| `apps/demo-web` | Demo site (Vite + Three.js). Sliders drive a placeholder lofted mannequin; results come from the API. |
+| `apps/demo-web` | Demo site (Vite + Three.js). Sliders drive a blend-shape mannequin (MakeHuman-based, solved in a worker); results come from the API. |
 
 ## Zones and body measurements
 
@@ -79,10 +79,10 @@ These parts are **placeholders and not validated**; responses carry `easeTable.v
 
 - **Ease table** (`packages/fit-engine/src/easeTable.ts`): plausible textbook-style ranges, not reviewed by a pattern maker (패턴사). The plan (부록 E-3) calls for that review and ~100 test cases checked against pattern-maker judgement before any accuracy claim. The shoulder, sleeve and length ranges, their weights and their severe margins are the least grounded of all: they are guesses, and the body reference for `length` (back length for tops, leg length for bottoms) is a modelling choice a pattern maker should confirm.
 - **Height/weight → body estimator** (`body.ts`): a rough linear heuristic, not fitted to data. The plan names 사이즈코리아 data, whose usage terms are still unchecked. Shoulder, arm, back and leg length are plain proportions of height.
-- **Mannequin** (`apps/demo-web/src/bodyGeometry.ts`): lofted ellipse cross-sections, a stand-in for a calibrated Blender/glTF morph-target model. Slider values map exactly to circumference at the chest/waist/hip/thigh rings, to the width of the shoulder ring, to the arm length, and to the waist-to-ankle and neck-to-waist distances (all tested), but the body shape itself is crude. A longer back or leg makes the figure taller than the height field (head and neck are just shifted). Garment length has no colour band, and leg length only changes a verdict for bottoms, since tops compare their length with back length.
+- **Mannequin** (`apps/demo-web/src/morphBody.ts`, `meshModel.ts`, `morphScene.ts`, `morphFigure.ts`): a sculpted MakeHuman base body (CC0, via the MPFB Blender extension) reshaped by its artist-made targets, the way a game's character creator works (weight and muscle macros, bust, waist, hips, limb lengths, neck, ...). The sliders are measurements, so the target amounts are *solved*: every slider value is met on the subdivided surface, measured like a tape (tested to within 1 mm, typically far less), and among the bodies that meet them the solver picks the most natural one (cheap whole-body weight before local reshaping; the shape controls set the bust, belly, seat and muscle). It runs in a Web Worker; the page eases the body and the garment towards each new solution with a critically damped spring, so a drag flows instead of snapping. The garment is cut to slices of the solved surface, and the arms swing out just enough to clear the hips or the garment. Lengths that cannot all be met together (a height shorter than the back and the legs asked) give way, the girths do not. Not validated against real bodies: the naturalness weights are tuned by eye. Regenerate the body files with `blender --background --python tools/blender/make_morph_body.py -- apps/demo-web/public/models` (Blender 5.3 with MPFB; do not pass `--factory-startup`). The older ring mannequin (`bodyGeometry.ts`, `bodyModel.ts`, `skin.ts`) remains as the fallback when the body files or module workers are unavailable.
 - Sample products/size charts are invented. Not modelled: sleeve length of short-sleeved garments, dress length, crotch rise, hem width, and anything beyond the zones above.
 - The API has no authentication or rate limiting (the enterprise plan needs API keys, SLA, audit logs).
 
 ## Next
 
-AI try-on image pipeline, size-chart ingestion (text/image → schema), event logging and return analytics, Cafe24 app, and replacing the placeholder mannequin.
+AI try-on image pipeline, size-chart ingestion (text/image → schema), event logging and return analytics, Cafe24 app, and checking the mannequin's solved shapes against measured bodies (사이즈코리아 scans).

@@ -15,8 +15,11 @@ import { buildBodyModel, profileLoft, type BodyModel } from './bodyModel';
 import { PART, fitSkin, parseSkin, registerSkin, skinFor, smoothNormals, type Skin, type SkinSex } from './skin';
 import { buildShellEdges, buildShellHalf, buildSleeve, topFrame, type GarmentSpec, type ShellMesh, type TopFrame, type TubeMesh } from './garment';
 import { bakeTexture, type GarmentPhoto } from './garmentImage';
+import { startMorphFigure, type MorphFigure } from './morphFigure';
+import type { DressedBody, DressedGarment } from './morphScene';
 
 export type ZoneVerdicts = Partial<Record<string, 'tight' | 'fit' | 'loose'>>;
+export type { DressedBody };
 
 /** What to dress the mannequin in: the garment's shape (from the size chart) and its front and back photos. */
 export interface GarmentInput {
@@ -177,30 +180,112 @@ export class Mannequin {
   /** Baked panel textures, kept while the photo and the garment's size are unchanged (sliders change neither). */
   private textures = new Map<string, THREE.CanvasTexture>();
   private garmentMaterials: THREE.Material[] = [];
+  /** The blend-shape body (morphFigure.ts), once it has loaded; until then (or without it) the ring mannequin. */
+  private morph: MorphFigure | null = null;
+  // satin, like a good display mannequin: a soft sheen that shows the shape's curvature
+  private readonly morphMaterial = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    color: new THREE.Color(0.9, 0.9, 0.9),
+    roughness: 0.5,
+    metalness: 0,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.42,
+  });
+  private morphGarment: { key: string; front: THREE.Material; back: THREE.Material; sleeves: THREE.Material } | null = null;
+  /** Called when something changed and the scene should be drawn again (the stage sets it). */
+  onChange: () => void = () => {};
+  /** Called with every solved body (the sliders read their part girths back from it). */
+  onDressed: (body: DressedBody) => void = () => {};
 
   constructor() {
     this.group.scale.setScalar(CM);
     this.group.add(this.parts);
   }
 
+  /**
+   * Load the blend-shape body and switch to it. Resolves false (and keeps the ring mannequin) if it cannot be had:
+   * the files are missing, or the browser has no module workers.
+   */
+  async startMorph(): Promise<boolean> {
+    try {
+      const figure = await startMorphFigure({
+        bodyMaterial: this.morphMaterial,
+        garmentMaterials: (texture) => this.morphGarmentMaterials(texture),
+        onDressed: (body) => this.onDressed(body),
+        onChange: () => this.onChange(),
+      });
+      this.morph = figure;
+      this.clear();
+      this.group.add(figure.group);
+      figure.setVerdicts(this.verdicts);
+      if (this.params) figure.request(this.params, this.garment?.spec ?? null);
+      return true;
+    } catch (error) {
+      console.warn('The blend-shape body could not be loaded; the mannequin is built from its parts instead.', error);
+      return false;
+    }
+  }
+
+  /** Whether the blend-shape body is the one on show. */
+  get usesMorph(): boolean {
+    return this.morph !== null;
+  }
+
+  /** Advance the body's easing to `now` (ms). Returns whether it is still moving. */
+  tick(now: number): boolean {
+    return this.morph?.tick(now) ?? false;
+  }
+
   update(params: BodyParams): void {
     this.params = params;
-    this.rebuild();
+    if (this.morph) this.morph.request(params, this.garment?.spec ?? null);
+    else this.rebuild();
   }
 
   setVerdicts(verdicts: ZoneVerdicts): void {
     this.verdicts = verdicts;
-    if (this.params) this.rebuild();
+    if (this.morph) this.morph.setVerdicts(verdicts);
+    else if (this.params) this.rebuild();
   }
 
   /** Dress the mannequin (null: undress it). Only tops are supported for now. */
   setGarment(garment: GarmentInput | null): void {
     this.garment = garment;
-    if (this.params) this.rebuild();
+    if (this.morph) {
+      this.morphGarment = null; // new photos: new materials
+      if (this.params) this.morph.request(this.params, garment?.spec ?? null);
+    } else if (this.params) this.rebuild();
+  }
+
+  /** The panel materials for the blend-shape body's garment, baked for its size (kept while that is unchanged). */
+  private morphGarmentMaterials(texture: DressedGarment['texture']): { front: THREE.Material; back: THREE.Material; sleeves: THREE.Material } | null {
+    const g = this.garment;
+    if (!g) return null;
+    const key = [g.front.id, g.back.id, texture.texWidthCm.toFixed(2), texture.lengthCm.toFixed(2), texture.hemFlatWidthCm.toFixed(2)].join('|');
+    if (this.morphGarment?.key === key) return this.morphGarment;
+    const used = new Set<string>();
+    const front = clothMaterial({ map: this.panelTexture(g.front, texture, used) });
+    const back = clothMaterial({ map: this.panelTexture(g.back, texture, used) });
+    const sleeves = clothMaterial({
+      color: new THREE.Color().setRGB(g.front.color[0], g.front.color[1], g.front.color[2], THREE.SRGBColorSpace),
+    });
+    for (const [k, t] of this.textures) {
+      if (!used.has(k)) {
+        t.dispose();
+        this.textures.delete(k);
+      }
+    }
+    const old = this.morphGarment;
+    this.morphGarment = { key, front, back, sleeves };
+    // the meshes take the new materials as the figure applies them; the old ones go a frame later
+    if (old) requestAnimationFrame(() => [old.front, old.back, old.sleeves].forEach((m) => m.dispose()));
+    return this.morphGarment;
   }
 
   dispose(): void {
     this.clear();
+    this.morph?.dispose();
+    this.morphMaterial.dispose();
     for (const t of this.textures.values()) t.dispose();
     this.textures.clear();
     this.plain.dispose();
@@ -216,7 +301,7 @@ export class Mannequin {
     this.garmentMaterials = [];
   }
 
-  private panelTexture(photo: GarmentPhoto, frame: TopFrame, used: Set<string>): THREE.CanvasTexture {
+  private panelTexture(photo: GarmentPhoto, frame: Pick<TopFrame, 'texWidthCm' | 'lengthCm' | 'hemFlatWidthCm'>, used: Set<string>): THREE.CanvasTexture {
     const key = [photo.id, frame.texWidthCm.toFixed(2), frame.lengthCm.toFixed(2), frame.hemFlatWidthCm.toFixed(2)].join('|');
     used.add(key);
     let texture = this.textures.get(key);
@@ -331,21 +416,42 @@ export class Stage {
     this.container = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // a film-like response that keeps the garment photo's colours (no hue shift) and rolls the highlights off softly
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 0.95;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.setAttribute('aria-label', '3D mannequin');
 
     // a soft studio environment: it is what the glossy mannequin reflects (and it lights the garment a little)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.4;
+    this.scene.environmentIntensity = 0.32;
     pmrem.dispose();
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8f8a82, 0.35));
-    const key = new THREE.DirectionalLight(0xffffff, 1.7);
-    key.position.set(2, 3, 4);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8f8a82, 0.25));
+    // a key light from the front left, high enough to model the form (the bust, the waist's curve, the knees)
+    const key = new THREE.DirectionalLight(0xffffff, 2.3);
+    key.position.set(2.4, 3, 2.2);
     this.scene.add(key);
-    const rim = new THREE.DirectionalLight(0xffffff, 0.8);
-    rim.position.set(-3, 2, -3);
+    // a soft light from straight above casts the contact shadow that grounds the figure
+    const top = new THREE.DirectionalLight(0xffffff, 0.3);
+    top.position.set(0.4, 6, 0.8);
+    top.castShadow = true;
+    top.shadow.mapSize.set(1024, 1024);
+    top.shadow.camera.left = -0.8;
+    top.shadow.camera.right = 0.8;
+    top.shadow.camera.top = 0.8;
+    top.shadow.camera.bottom = -0.8;
+    top.shadow.camera.near = 2;
+    top.shadow.camera.far = 8;
+    top.shadow.bias = -0.0005;
+    top.shadow.normalBias = 0.02;
+    top.shadow.radius = 8;
+    this.scene.add(top);
+    const rim = new THREE.DirectionalLight(0xffffff, 1.1);
+    rim.position.set(-2.5, 2.2, -2.5);
     this.scene.add(rim);
 
     const floor = new THREE.Mesh(
@@ -354,6 +460,12 @@ export class Stage {
     );
     floor.rotation.x = -Math.PI / 2;
     this.scene.add(floor);
+    const shadowCatcher = new THREE.Mesh(new THREE.CircleGeometry(1.2, 64), new THREE.ShadowMaterial({ opacity: 0.3 }));
+    shadowCatcher.rotation.x = -Math.PI / 2;
+    shadowCatcher.position.y = 0.001;
+    shadowCatcher.receiveShadow = true;
+    this.scene.add(shadowCatcher);
+    this.mannequin.onChange = () => this.requestRender();
 
     this.scene.add(this.mannequin.group);
 
@@ -416,9 +528,12 @@ export class Stage {
   requestRender(): void {
     if (this.frameRequested) return;
     this.frameRequested = true;
-    requestAnimationFrame(() => {
+    requestAnimationFrame((now) => {
       this.frameRequested = false;
+      // while the body eases towards a new shape, keep drawing; once it rests, draw only on demand again
+      const moving = this.mannequin.tick(now);
       this.renderer.render(this.scene, this.camera);
+      if (moving) this.requestRender();
     });
   }
 

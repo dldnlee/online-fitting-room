@@ -36,11 +36,15 @@ export interface BodyParams {
  * slider's value: the chest, waist and hip stay exactly what the sliders say (see bodyRegions.ts).
  */
 export interface BodyShape {
+  /** -1 soft, +1 muscular (the blend-shape body only). */
+  muscle?: number;
+  /** How much of the waist the belly carries rather than the sides: -1 flat, +1 round (the blend-shape body only). */
+  belly?: number;
   /** How much of the chest girth the breasts carry rather than the ribs and back: -1 a broad frame, +1 all bust. */
   bustFullness?: number;
   /** -1 lifted and round, +1 low and hanging. */
   bustDrop?: number;
-  /** Where the belly is fullest: -1 high (above the navel), +1 low. */
+  /** Where the belly is fullest: -1 high (above the navel), +1 low (the ring mannequin only). */
   bellyHeight?: number;
   /** How the hips' girth is shared between the sides and the seat: -1 all side, +1 a full seat. */
   seat?: number;

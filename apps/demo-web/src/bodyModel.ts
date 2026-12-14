@@ -302,7 +302,23 @@ export interface BodyModel {
     chestFrame: number;
     /** The girths the look-only parts have (the sizes given, or what the build gives them), cm. */
     parts: { upperArm: number; neck: number; calf: number };
-  };
+  };  /**
+   * Height of a layout fraction (bodyGeometry's H) on this body, for a body cut from a sculpted mesh whose landmarks
+   * are where they are (meshModel.ts). Absent: the ring layout's layoutY.
+   */
+  level?: (f: number) => number;
+  /** Shoulder joint to wrist, cm, for a body cut from a mesh. Absent: bodyGeometry's armLength. */
+  armLength?: number;
+}
+
+/** The height of a layout fraction on this body: the mesh's landmarks if it has them, the ring layout if not. */
+export function levelY(p: BodyParams, model: BodyModel, f: number): number {
+  return model.level ? model.level(f) : layoutY(p, f);
+}
+
+/** Shoulder pivot to wrist on this body, cm. */
+export function armLengthOf(p: BodyParams, model: BodyModel): number {
+  return model.armLength ?? armLength(p);
 }
 
 function defaultShoulderWidth(chest: number): number {

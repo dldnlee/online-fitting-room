@@ -20,9 +20,7 @@ import {
   ARM_PIVOT_INSET,
   H,
   SHOULDER_ASPECT,
-  armLength,
   ellipsePerimeter,
-  layoutY,
   makeInterpolator,
   type BodyParams,
 } from './bodyGeometry';
@@ -34,6 +32,8 @@ import {
   ringPerimeter,
   ringRadiusAt,
   ringWidth,
+  armLengthOf,
+  levelY,
   type BodyModel,
   type Ring as OutlineRing,
 } from './bodyModel';
@@ -140,15 +140,15 @@ function shoulderWidthOf(spec: GarmentSpec, model: BodyModel): number {
 
 function makeGirthFn(p: BodyParams, spec: GarmentSpec, model: BodyModel): (y: number) => number {
   const shoulderWidth = shoulderWidthOf(spec, model);
-  const neckGirth = ringPerimeter(ringAt(model.torso, layoutY(p, H.neckBase)).r);
+  const neckGirth = ringPerimeter(ringAt(model.torso, levelY(p, model, H.neckBase)).r);
   const waist = spec.waist ?? spec.chest;
   const hip = spec.hip ?? waist;
   const keys: Array<[number, number]> = [
-    [layoutY(p, H.hip), hip],
-    [layoutY(p, H.waist), waist],
-    [layoutY(p, H.chest), spec.chest],
-    [layoutY(p, H.shoulder), ellipsePerimeter(shoulderWidth / 2, shoulderWidth / 2 / SHOULDER_ASPECT)],
-    [layoutY(p, H.neckBase), neckGirth * 1.1],
+    [levelY(p, model, H.hip), hip],
+    [levelY(p, model, H.waist), waist],
+    [levelY(p, model, H.chest), spec.chest],
+    [levelY(p, model, H.shoulder), ellipsePerimeter(shoulderWidth / 2, shoulderWidth / 2 / SHOULDER_ASPECT)],
+    [levelY(p, model, H.neckBase), neckGirth * 1.1],
   ];
   return makeInterpolator(keys.map((k) => k[0]), keys.map((k) => k[1]));
 }
@@ -206,14 +206,14 @@ const smoothstep = (t: number): number => {
 };
 
 export function topFrame(p: BodyParams, spec: GarmentSpec, model: BodyModel = buildBodyModel(p)): TopFrame {
-  const neckY = layoutY(p, H.neckBase);
+  const neckY = levelY(p, model, H.neckBase);
   const lengthCm = spec.length ?? defaultLength(p);
-  const hemY = Math.max(neckY - lengthCm, layoutY(p, LOWEST_HEM));
+  const hemY = Math.max(neckY - lengthCm, levelY(p, model, LOWEST_HEM));
   const girthAt = makeGirthFn(p, spec, model);
-  const shoulderY = layoutY(p, H.shoulder);
+  const shoulderY = levelY(p, model, H.shoulder);
   const shoulderWidth = shoulderWidthOf(spec, model);
 
-  const keyYs = [hemY, layoutY(p, H.waist), layoutY(p, H.chest), shoulderY, neckY].filter(
+  const keyYs = [hemY, levelY(p, model, H.waist), levelY(p, model, H.chest), shoulderY, neckY].filter(
     (y) => y >= hemY && y <= neckY,
   );
   // 1. the shape cloth takes at each height: the body's outline, rounded off the looser the garment is (loose cloth
@@ -447,7 +447,7 @@ function buildTube(rings: Array<{ y: number; r: number; cx: number; cz: number }
  */
 export function buildSleeve(p: BodyParams, spec: GarmentSpec, model: BodyModel = buildBodyModel(p)): SleeveMesh {
   const arm = model.armL;
-  const reach = armLength(p);
+  const reach = armLengthOf(p, model);
   // the sleeve covers the arm up to the top of its rounded shoulder cap, and closes over that with a small dome
   const topY = arm[arm.length - 1]!.y;
   const drop =
