@@ -190,7 +190,9 @@ describe('topFrame', () => {
     it('have the charted shoulder width at the shoulders, and stay outside a narrower garment', () => {
       const shoulderY = layoutY(body, H.shoulder);
       const half = (f: TopFrame): number => ringWidth(frameRing(f, shoulderY).r) / 2;
-      expect(half(topFrame(body, { ...tee, shoulder: 46 }))).toBeCloseTo(23, 6);
+      expect(half(topFrame(body, { ...tee, shoulder: 40 }))).toBeCloseTo(20, 6);
+      // dropped shoulders (a 46 cm garment on 39 cm shoulders): the extra width hangs down the arm, not out as a shelf
+      expect(half(topFrame(body, { ...tee, shoulder: 46 }))).toBeCloseTo(20.5, 6);
       // a garment narrower than the body's 39 cm shoulders cannot be narrower than the body
       expect(half(topFrame(body, { ...tee, shoulder: 30 }))).toBeGreaterThanOrEqual(19.5);
     });
@@ -297,12 +299,18 @@ describe('buildShellHalf', () => {
 describe('buildSleeve', () => {
   const reach = armLength(body);
 
-  it('ends a long sleeve at the charted length, measured from the shoulder seam', () => {
-    expect(buildSleeve(body, { chest: 104, sleeveLength: 57 }).cuffY).toBeCloseTo(-(57 - ARM_PIVOT_INSET), 6);
+  it('ends a long sleeve at the charted length, measured from the shoulder seam, its cuff no lower than the wrist', () => {
+    const short = buildSleeve(body, { chest: 104, sleeveLength: reach - 5 + ARM_PIVOT_INSET });
+    expect(short.cuffY).toBeCloseTo(-(reach - 5), 6);
+    expect(short.extra).toBe(0);
+    // longer than the arm: the cuff stops at the wrist and the rest is length that gathers above it once draped
+    const long = buildSleeve(body, { chest: 104, sleeveLength: reach + 3 + ARM_PIVOT_INSET });
+    expect(long.cuffY).toBeCloseTo(-reach, 6);
+    expect(long.extra).toBeCloseTo(3, 6);
   });
 
-  it('keeps a long sleeve from running far past the wrist, and from vanishing', () => {
-    expect(buildSleeve(body, { chest: 104, sleeveLength: 90 }).cuffY).toBeCloseTo(-(reach + 4), 6);
+  it('keeps a long sleeve from gathering without end, and from vanishing', () => {
+    expect(buildSleeve(body, { chest: 104, sleeveLength: 90 }).extra).toBeCloseTo(5, 6);
     expect(buildSleeve(body, { chest: 104, sleeveLength: 5 }).cuffY).toBeCloseTo(-8, 6);
   });
 

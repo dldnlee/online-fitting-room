@@ -26,7 +26,7 @@ describe('GET /health, /v1/samples', () => {
   it('samples', async () => {
     const res = await app.request('/v1/samples');
     const json = (await res.json()) as { products: Array<{ id: string }> };
-    expect(json.products.map((p) => p.id)).toEqual(['basic-tee', 'wide-denim', 'knit-dress', 'classic-shirt']);
+    expect(json.products.map((p) => p.id)).toEqual(['basic-tee', 'wide-denim', 'knit-dress', 'classic-shirt', 'stripe-longsleeve']);
   });
 
   it('unknown route returns a JSON 404', async () => {

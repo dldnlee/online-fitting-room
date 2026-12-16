@@ -7,8 +7,11 @@
  * charted length below the base of the neck, and its sleeves reach the charted length. A loose size therefore
  * *looks* loose and a long sleeve *looks* long, consistent with the verdicts the engine reports.
  *
- * The garment's photo (front and back) only supplies colour and print. The front panel of the flat garment
- * wraps around the front half of the shell, the back panel around the back half (see buildShellHalf).
+ * The garment's photo (front and back) only supplies colour and print (flatLay.ts reads where its parts are). The front
+ * panel of the flat garment wraps around the front half of the shell, the back panel around the back half (see
+ * buildShellHalf); each sleeve's print wraps its sleeve.
+ *
+ * The shell is the garment as cut. drape.ts then lets it hang as cloth (morphScene.ts).
  *
  * Where the garment would be tighter than the body it hugs the body instead of cutting into it. Sleeve width,
  * the short-sleeve length and the fabric thickness are not in any size chart, so they are assumptions (below).
@@ -48,8 +51,16 @@ export const SHORT_SLEEVE_FRACTION = 0.32;
 export const DEFAULT_LENGTH_OVER_BACK = 26;
 /** The hem is never placed below this fraction of body height: lower, the legs would poke through the shell. */
 export const LOWEST_HEM = 0.4;
-/** A long sleeve may end this far beyond the wrist, cm. */
-const MAX_CUFF_PAST_WRIST = 4;
+/** A sleeve's girth where it leaves the body, as a share of the garment's chest girth (sleeve widths are not charted). */
+const SLEEVE_TOP_GIRTH_SHARE = 0.36;
+/** The cuff's girth is taken from the arm this far above the wrist (below it the hand widens the arm's sections), cm. */
+const WRIST_ABOVE = 2;
+/** A long sleeve's cuff is this much looser than the arm where it ends, cm. */
+const CUFF_EASE = 5;
+/** A short sleeve's opening, as a share of its girth at the top. */
+const SHORT_SLEEVE_OPENING = 0.9;
+/** A long sleeve may be this much longer than the arm, cm (the rest gathers above the cuff). */
+const MAX_CUFF_PAST_WRIST = 5;
 /** Heights, relative to a ring's own, at which the body's outline also has to stay clear of the cloth, cm. */
 const CLEARANCE_HEIGHTS = [-0.8, -0.4, 0.4, 0.8];
 /** How strongly the garment's outline is rounded off over a ring's angles (Gaussian sigma, in samples of 64). */
@@ -133,9 +144,17 @@ export function defaultLength(p: BodyParams): number {
   return back + DEFAULT_LENGTH_OVER_BACK;
 }
 
+/**
+ * How much wider than the body's shoulders the shell may be at shoulder height, cm. A garment whose shoulders are
+ * wider still has dropped shoulders: the extra width hangs down over the top of the arm (the sleeve's job), it does
+ * not stand out sideways as a shelf.
+ */
+const SHOULDER_OVERHANG = 2;
+
 /** Garment girth by height: the chart's chest / waist / hip, the garment's shoulder width, a neck opening. */
 function shoulderWidthOf(spec: GarmentSpec, model: BodyModel): number {
-  return spec.shoulder ?? model.shoulderHalfWidth * 2 + 1;
+  const body = model.shoulderHalfWidth * 2;
+  return Math.min(spec.shoulder ?? body + 1, body + SHOULDER_OVERHANG);
 }
 
 function makeGirthFn(p: BodyParams, spec: GarmentSpec, model: BodyModel): (y: number) => number {
@@ -401,43 +420,63 @@ export function buildShellEdges(frame: TopFrame, side: 'front' | 'back'): ShellM
 export interface TubeMesh {
   positions: Float32Array;
   indices: Uint32Array;
+  /**
+   * u round the tube (0 and 1 = its outer side, 0.25 = the front, 0.5 = the underside), v along it (1 = the top,
+   * 0 = the cuff). See flatLay.ts's bakeSleeves.
+   */
+  uvs?: Float32Array;
 }
 
 export interface SleeveMesh extends TubeMesh {
   /** Height of the cuff in the arm's own coordinates (0 = the arm's pivot, negative = down), cm. */
   cuffY: number;
+  /**
+   * Length the sleeve has beyond the wrist, cm. It is cut to end at the wrist (a cuff is snug and stops there); the
+   * cloth draped from it (drape.ts) is given this much more length above the cuff, so it gathers there as a long
+   * sleeve does.
+   */
+  extra: number;
 }
 
-const SLEEVE_RADIAL = 32;
+export const SLEEVE_RADIAL = 32;
 
-/** A circular tube along y, rings from the lowest up, open at the bottom (the cuff) and capped at the top. */
-function buildTube(rings: Array<{ y: number; r: number; cx: number; cz: number }>): TubeMesh {
+/**
+ * A circular tube along y, rings from the lowest up, open at the bottom (the cuff) and capped at the top. Each ring
+ * has one vertex more than it has sides (the first again, with u = 1), so the texture can wrap round it. v runs
+ * from the first ring (0) to `topY` (1).
+ */
+function buildTube(rings: Array<{ y: number; r: number; cx: number; cz: number }>, topY: number): TubeMesh {
   const radial = SLEEVE_RADIAL;
-  const positions = new Float32Array((rings.length * radial + 1) * 3);
+  const per = radial + 1;
+  const bottomY = rings[0]!.y;
+  const vOf = (y: number): number => Math.min(1, Math.max(0, (y - bottomY) / (topY - bottomY || 1)));
+  const positions = new Float32Array((rings.length * per + 1) * 3);
+  const uvs = new Float32Array((rings.length * per + 1) * 2);
   rings.forEach((ring, r) => {
-    for (let k = 0; k < radial; k++) {
+    for (let k = 0; k <= radial; k++) {
       const theta = (k / radial) * Math.PI * 2;
-      positions.set([ring.cx + ring.r * Math.cos(theta), ring.y, ring.cz + ring.r * Math.sin(theta)], (r * radial + k) * 3);
+      positions.set([ring.cx + ring.r * Math.cos(theta), ring.y, ring.cz + ring.r * Math.sin(theta)], (r * per + k) * 3);
+      uvs.set([k / radial, vOf(ring.y)], (r * per + k) * 2);
     }
   });
-  const top = rings.length * radial;
+  const top = rings.length * per;
   const last0 = rings[rings.length - 1]!;
   positions.set([last0.cx, last0.y, last0.cz], top * 3);
+  uvs.set([0.5, 1], top * 2);
 
   const indices: number[] = [];
   for (let r = 0; r < rings.length - 1; r++) {
     for (let k = 0; k < radial; k++) {
-      const k2 = (k + 1) % radial;
-      const a0 = r * radial + k;
-      const a1 = r * radial + k2;
-      const b0 = (r + 1) * radial + k;
-      const b1 = (r + 1) * radial + k2;
+      const a0 = r * per + k;
+      const a1 = a0 + 1;
+      const b0 = (r + 1) * per + k;
+      const b1 = b0 + 1;
       indices.push(a0, b0, a1, a1, b0, b1);
     }
   }
-  const last = (rings.length - 1) * radial;
-  for (let k = 0; k < radial; k++) indices.push(top, last + ((k + 1) % radial), last + k);
-  return { positions, indices: Uint32Array.from(indices) };
+  const last = (rings.length - 1) * per;
+  for (let k = 0; k < radial; k++) indices.push(top, last + k + 1, last + k);
+  return { positions, indices: Uint32Array.from(indices), uvs };
 }
 
 /**
@@ -450,25 +489,35 @@ export function buildSleeve(p: BodyParams, spec: GarmentSpec, model: BodyModel =
   const reach = armLengthOf(p, model);
   // the sleeve covers the arm up to the top of its rounded shoulder cap, and closes over that with a small dome
   const topY = arm[arm.length - 1]!.y;
-  const drop =
+  const full =
     spec.sleeveLength !== undefined
       ? Math.min(Math.max(spec.sleeveLength - ARM_PIVOT_INSET, 8), reach + MAX_CUFF_PAST_WRIST)
       : SHORT_SLEEVE_FRACTION * reach;
+  const drop = Math.min(full, reach);
   const cuffY = -drop;
   const looseness = Math.min(1.6, Math.max(1.08, 1 + 0.6 * (spec.chest / p.chest - 1)));
+  // the sleeve's girth where it leaves the body follows the garment's chest (a roomy body has roomy sleeves); a long
+  // sleeve narrows to a cuff a little looser than the wrist, a short one stays open
+  const topGirth = SLEEVE_TOP_GIRTH_SHARE * spec.chest;
+  const cuffGirth =
+    spec.sleeveLength !== undefined
+      ? ringPerimeter(ringAt(arm, Math.max(cuffY, WRIST_ABOVE - reach)).r) + CUFF_EASE
+      : topGirth * SHORT_SLEEVE_OPENING;
 
-  // a round tube around the arm's own (slightly oval) section: as wide as the arm's widest point, or as the
-  // looseness asks for, whichever is more
+  // a round tube around the arm's own (slightly oval) section: as wide as the arm's widest point, as the looseness
+  // asks for, or as the sleeve's own girth there, whichever is most
   const rings = ringHeights([cuffY, topY], 2).map((y) => {
     const ring = ringAt(arm, y);
+    const along = Math.min(1, Math.max(0, (y - cuffY) / (topY - cuffY)));
+    const own = (cuffGirth + (topGirth - cuffGirth) * along) / (2 * Math.PI);
     const equivalent = (ringPerimeter(ring.r) * looseness) / (2 * Math.PI);
     const widest = Math.max(...ring.r); // the tube is centred on the ring's own centre, so its offset needs no allowance
-    return { y, r: Math.max(equivalent, widest) + FABRIC, cx: ring.cx, cz: ring.cz };
+    return { y, r: Math.max(equivalent, widest, own) + FABRIC, cx: ring.cx, cz: ring.cz };
   });
   const capRing = rings[rings.length - 1]!;
   for (const [rise, scale] of CAP_DOME) rings.push({ ...capRing, y: capRing.y + rise, r: capRing.r * scale });
   // the cuff turns inwards, so the sleeve's edge has a thickness
   const cuff = rings[0]!;
   rings.unshift({ ...cuff, y: cuff.y + 0.12, r: cuff.r - EDGE_THICKNESS });
-  return { ...buildTube(rings), cuffY };
+  return { ...buildTube(rings, topY), cuffY, extra: full - drop };
 }

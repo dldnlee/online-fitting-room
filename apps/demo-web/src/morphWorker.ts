@@ -25,15 +25,16 @@ const ctx = self as unknown as {
 let scene: MorphScene | null = null;
 let pending: Extract<WorkerRequest, { type: 'dress' }> | null = null;
 let scheduled = false;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
-function work(): void {
-  scheduled = false;
-  const request = pending;
-  pending = null;
-  if (!request || !scene) return;
+/** How long the requests must pause before the garment is draped, ms (a drag sends one every frame or so). */
+const SETTLE_AFTER = 120;
+
+function answer(request: Extract<WorkerRequest, { type: 'dress' }>, hangs: boolean): void {
+  if (!scene) return;
   try {
     const start = performance.now();
-    const body = scene.dress(request.params, request.spec);
+    const body = scene.dress(request.params, request.spec, hangs);
     const transfer: Transferable[] = [body.coarse.buffer];
     if (body.garment) {
       const g = body.garment;
@@ -44,6 +45,26 @@ function work(): void {
   } catch (error) {
     ctx.postMessage({ type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/**
+ * Answer the newest request at once with the garment as cut, then, once the requests pause, again with it draped as
+ * cloth (several times slower). A slider stays quick to follow, and the page eases from one to the other, so the
+ * cloth is seen to drop onto the body.
+ */
+function work(): void {
+  scheduled = false;
+  const request = pending;
+  pending = null;
+  if (!request || !scene) return;
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = null;
+  answer(request, false);
+  if (request.spec === null) return;
+  settleTimer = setTimeout(() => {
+    settleTimer = null;
+    if (!pending) answer(request, true);
+  }, SETTLE_AFTER);
 }
 
 ctx.onmessage = (e) => {

@@ -3,6 +3,7 @@
  * wrapped around the garment shell (see garment.ts). The pixel work is in imageCutout.ts (tested); this file is
  * the thin canvas layer around it, plus a drawn sample garment to use until a real photo is supplied.
  */
+import { bakeSleeves, bodyPanel, readFlatLay, type FlatLay } from './flatLay';
 import { createRaster, prepareRaster, type Raster, type RGB } from './imageCutout';
 
 /** Photos are shrunk to this many pixels on the long side before processing: plenty for a texture, fast to cut out. */
@@ -18,6 +19,12 @@ export interface GarmentPhoto {
   hemWidthPx: number;
   /** Main colour, 0..1. */
   color: RGB;
+  /** The cutout's pixels (the same as `canvas`). */
+  raster: Raster;
+  /** Where the garment's parts are in the photo (flatLay.ts). */
+  lay: FlatLay;
+  /** The body panel alone, sleeves and background filled from the body's print (flatLay.ts's bodyPanel). */
+  panel: HTMLCanvasElement;
 }
 
 let nextId = 1;
@@ -48,7 +55,17 @@ function toCanvas(r: Raster): HTMLCanvasElement {
 function photoFrom(source: CanvasImageSource, width: number, height: number): GarmentPhoto | null {
   const prepared = prepareRaster(readRaster(source, width, height));
   if (!prepared) return null;
-  return { id: nextId++, canvas: toCanvas(prepared.raster), hemWidthPx: prepared.hemWidthPx, color: prepared.color };
+  const lay = readFlatLay(prepared.raster);
+  if (!lay) return null;
+  return {
+    id: nextId++,
+    canvas: toCanvas(prepared.raster),
+    hemWidthPx: lay.hemHalf * 2,
+    color: prepared.color,
+    raster: prepared.raster,
+    lay,
+    panel: toCanvas(bodyPanel(prepared.raster, lay, prepared.color)),
+  };
 }
 
 export function photoFromCanvas(canvas: HTMLCanvasElement): GarmentPhoto | null {
@@ -92,11 +109,26 @@ export function bakeTexture(photo: GarmentPhoto, frame: TextureFrame): HTMLCanva
   ctx.fillStyle = css(photo.color);
   ctx.fillRect(0, 0, TEXTURE_WIDTH, height);
 
-  const photoPxPerCm = photo.hemWidthPx / frame.hemFlatWidthCm; // photo pixels per cm of garment
-  const drawWidth = (photo.canvas.width / photoPxPerCm) * pxPerCm;
+  // across: the body's width at the hem is the garment's flat width at the hem, centred on the photo's centre line;
+  // down: the collar's top is the base of the neck and the hem is the charted length below it (a styled flat lay is
+  // not to scale, so the two are scaled apart)
+  const { lay } = photo;
+  const across = ((frame.hemFlatWidthCm * pxPerCm) / (lay.hemHalf * 2)); // texture px per photo px
+  const down = (frame.lengthCm * pxPerCm) / (lay.hemY - lay.topY);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(photo.canvas, (TEXTURE_WIDTH - drawWidth) / 2, 0, drawWidth, frame.lengthCm * pxPerCm);
+  ctx.drawImage(
+    photo.panel,
+    TEXTURE_WIDTH / 2 - lay.centerX * across,
+    -lay.topY * down,
+    photo.canvas.width * across,
+    photo.canvas.height * down,
+  );
   return canvas;
+}
+
+/** The texture wrapped round both sleeves, read from the front and back photos (flatLay.ts's bakeSleeves). */
+export function bakeSleeveTexture(front: GarmentPhoto, back: GarmentPhoto): HTMLCanvasElement {
+  return toCanvas(bakeSleeves(front, back));
 }
 
 // --- sample garments -----------------------------------------------------------------------------------------

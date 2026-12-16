@@ -79,4 +79,22 @@ export const SAMPLE_PRODUCTS: SampleProduct[] = [
       ],
     },
   },
+  {
+    id: 'stripe-longsleeve',
+    name: { ko: '스트라이프 긴소매 티셔츠 (오버핏, 비신축)', en: 'Striped long-sleeve tee (oversized, non-stretch)' },
+    category: 'top',
+    chart: {
+      category: 'top',
+      stretch: 'none',
+      basis: 'flat',
+      sleeveStyle: 'long',
+      // a drop-shoulder cut: the shoulder seam sits well down the upper arm, so the shoulder width is wide
+      sizes: [
+        { label: 'S', chest: 51.5, shoulder: 50, sleeve: 56, length: 68 },
+        { label: 'M', chest: 55, shoulder: 52, sleeve: 57, length: 70 },
+        { label: 'L', chest: 58.5, shoulder: 54, sleeve: 58, length: 72 },
+        { label: 'XL', chest: 62, shoulder: 56, sleeve: 59, length: 74 },
+      ],
+    },
+  },
 ];

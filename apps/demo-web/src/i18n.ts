@@ -77,6 +77,7 @@ const ko = {
   garmentSample: '예시 이미지로 되돌리기',
   garmentUsingSample: '예시 이미지를 사용 중이에요',
   garmentUsingPhotos: '올린 사진을 사용 중이에요',
+  garmentUsingProduct: '상품 사진을 사용 중이에요',
   garmentOnlyTops: '지금은 상의만 입혀볼 수 있어요.',
   garmentNoGarment: '사진에서 옷을 찾지 못했어요. 배경이 단색이고 옷과 색이 다른 사진이나, 배경이 투명한 PNG를 올려주세요.',
   garmentHint:
@@ -166,6 +167,7 @@ const en: Strings = {
   garmentSample: 'Use the sample images',
   garmentUsingSample: 'Using the sample images',
   garmentUsingPhotos: 'Using your photos',
+  garmentUsingProduct: 'Using the product photos',
   garmentOnlyTops: 'Only tops can be shown on the mannequin for now.',
   garmentNoGarment:
     'No garment was found in that photo. Use a photo on a plain background that differs from the garment’s colour, or a PNG with a transparent background.',

@@ -14,7 +14,7 @@ import {
 import { buildBodyModel, profileLoft, type BodyModel } from './bodyModel';
 import { PART, fitSkin, parseSkin, registerSkin, skinFor, smoothNormals, type Skin, type SkinSex } from './skin';
 import { buildShellEdges, buildShellHalf, buildSleeve, topFrame, type GarmentSpec, type ShellMesh, type TopFrame, type TubeMesh } from './garment';
-import { bakeTexture, type GarmentPhoto } from './garmentImage';
+import { bakeSleeveTexture, bakeTexture, type GarmentPhoto } from './garmentImage';
 import { startMorphFigure, type MorphFigure } from './morphFigure';
 import type { DressedBody, DressedGarment } from './morphScene';
 
@@ -266,9 +266,7 @@ export class Mannequin {
     const used = new Set<string>();
     const front = clothMaterial({ map: this.panelTexture(g.front, texture, used) });
     const back = clothMaterial({ map: this.panelTexture(g.back, texture, used) });
-    const sleeves = clothMaterial({
-      color: new THREE.Color().setRGB(g.front.color[0], g.front.color[1], g.front.color[2], THREE.SRGBColorSpace),
-    });
+    const sleeves = clothMaterial({ map: this.sleeveTexture(g.front, g.back, used) });
     for (const [k, t] of this.textures) {
       if (!used.has(k)) {
         t.dispose();
@@ -299,6 +297,20 @@ export class Mannequin {
     this.parts.clear();
     for (const m of this.garmentMaterials) m.dispose();
     this.garmentMaterials = [];
+  }
+
+  /** Both sleeves' texture, read from the photos' sleeves (the same for every size). */
+  private sleeveTexture(front: GarmentPhoto, back: GarmentPhoto, used: Set<string>): THREE.CanvasTexture {
+    const key = ['sleeves', front.id, back.id].join('|');
+    used.add(key);
+    let texture = this.textures.get(key);
+    if (!texture) {
+      texture = new THREE.CanvasTexture(bakeSleeveTexture(front, back));
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 4;
+      this.textures.set(key, texture);
+    }
+    return texture;
   }
 
   private panelTexture(photo: GarmentPhoto, frame: Pick<TopFrame, 'texWidthCm' | 'lengthCm' | 'hemFlatWidthCm'>, used: Set<string>): THREE.CanvasTexture {

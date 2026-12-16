@@ -194,6 +194,35 @@ function samplePhotos(kind: keyof typeof SAMPLE_STYLES): { front: GarmentPhoto; 
   return pair;
 }
 
+/** Real product photos shipped with the demo (flat lays, front and back), by product id. */
+const PRODUCT_PHOTOS: Record<string, { front: string; back: string }> = {
+  'stripe-longsleeve': { front: '/garments/stripe-longsleeve/front.webp', back: '/garments/stripe-longsleeve/back.webp' },
+};
+const productPhotoCache = new Map<string, { front: GarmentPhoto; back: GarmentPhoto } | 'loading' | 'failed'>();
+
+/** The product's own photos once loaded; starts loading them (and refreshes the garment when they arrive). */
+function productPhotos(id: string): { front: GarmentPhoto; back: GarmentPhoto } | null {
+  const urls = PRODUCT_PHOTOS[id];
+  if (!urls) return null;
+  const cached = productPhotoCache.get(id);
+  if (cached === 'loading' || cached === 'failed') return null;
+  if (cached) return cached;
+  productPhotoCache.set(id, 'loading');
+  const load = async (url: string): Promise<GarmentPhoto | null> => {
+    const blob = await (await fetch(url)).blob();
+    return photoFromFile(new File([blob], url));
+  };
+  void Promise.all([load(urls.front), load(urls.back)])
+    .then(([front, back]) => {
+      productPhotoCache.set(id, front && back ? { front, back } : 'failed');
+    })
+    .catch(() => productPhotoCache.set(id, 'failed'))
+    .finally(() => {
+      if (state.productId === id) refreshGarment();
+    });
+  return null;
+}
+
 /** What to put on the mannequin: the selected size's shape from the chart, with the user's photos or the sample's. */
 function currentGarment(): GarmentInput | null {
   if (!state.garmentOn) return null;
@@ -202,8 +231,8 @@ function currentGarment(): GarmentInput | null {
   if (!product || !size) return null;
   const spec = garmentSpecFromChart(product.chart, size);
   if (!spec) return null;
-  const sample = samplePhotos(product.chart.sleeveStyle === 'long' ? 'shirt' : 'tee');
-  return { spec, front: state.photos.front ?? sample.front, back: state.photos.back ?? sample.back };
+  const own = productPhotos(product.id) ?? samplePhotos(product.chart.sleeveStyle === 'long' ? 'shirt' : 'tee');
+  return { spec, front: state.photos.front ?? own.front, back: state.photos.back ?? own.back };
 }
 
 function renderGarmentControls(): void {
@@ -220,7 +249,9 @@ function renderGarmentControls(): void {
       ? t().garmentNoGarment
       : custom
         ? t().garmentUsingPhotos
-        : t().garmentUsingSample;
+        : product && productPhotos(product.id)
+          ? t().garmentUsingProduct
+          : t().garmentUsingSample;
 }
 
 function refreshGarment(): void {
