@@ -55,8 +55,11 @@ interface State {
   products: SampleProduct[];
   productId: string;
   fit: api.FitResponse | null;
+  /**
+   * The size on the mannequin. Picked once (the best fit) when a product is opened, and then kept until the shopper
+   * picks another: changing the body never changes the garment, so the shopper sees one size on different bodies.
+   */
   selected: string | null;
-  userPicked: boolean;
   error: string | null;
   loading: boolean;
   /** Show the selected size on the mannequin. */
@@ -79,7 +82,6 @@ const state: State = {
   productId: '',
   fit: null,
   selected: null,
-  userPicked: false,
   error: null,
   loading: true,
   garmentOn: true,
@@ -480,7 +482,6 @@ function renderResult(): void {
       if (isBest) chip.append(h('span', { class: 'star', text: `★ ${fit.recommended ? t().recommended : t().closest}` }));
       chip.addEventListener('click', () => {
         state.selected = s.label;
-        state.userPicked = true;
         renderResult();
         refreshVerdicts();
       });
@@ -537,10 +538,7 @@ async function runFit(): Promise<void> {
     state.fit = res;
     state.error = null;
     const labels = res.fit.sizes.map((s) => s.label);
-    if (!state.userPicked || !state.selected || !labels.includes(state.selected)) {
-      state.selected = res.fit.recommended ?? res.fit.closest;
-      state.userPicked = false;
-    }
+    if (!state.selected || !labels.includes(state.selected)) state.selected = res.fit.recommended ?? res.fit.closest;
   } catch (e) {
     if (seq !== fitSeq) return;
     state.fit = null;
@@ -597,7 +595,6 @@ function wireInputs(): void {
 
   $<HTMLSelectElement>('product').addEventListener('change', (e) => {
     state.productId = (e.target as HTMLSelectElement).value;
-    state.userPicked = false;
     state.selected = null;
     state.fit = null;
     resetPhotos(); // the uploaded photos were of the previous product

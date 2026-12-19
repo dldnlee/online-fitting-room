@@ -149,7 +149,12 @@ export class MorphScene {
         calf: m.calf,
       });
       const posedFrame = topFrame(p, spec, posedModel);
+      // the garment as cut, from the chart alone: the cloth's lengths come from it, so a size is the same cloth on
+      // every body (only stretched where the body is bigger than it)
+      const ownFrame = { ...posedFrame, rings: posedFrame.rings.map((r) => ({ ...r, r: r.cut })) };
       const cut = {
+        frontPattern: flatPanel(buildShellHalf(ownFrame, 'front').positions),
+        backPattern: flatPanel(buildShellHalf(ownFrame, 'back').positions),
         front: buildShellHalf(posedFrame, 'front'),
         frontEdges: buildShellEdges(posedFrame, 'front'),
         back: buildShellHalf(posedFrame, 'back'),
@@ -179,7 +184,15 @@ export class MorphScene {
  * sleeve is draped and mirrored onto the right arm, so the two always match.
  */
 function hang(
-  cut: { front: ShellMesh; frontEdges: ShellMesh; back: ShellMesh; backEdges: ShellMesh; sleeve: SleeveMesh },
+  cut: {
+    front: ShellMesh;
+    frontEdges: ShellMesh;
+    back: ShellMesh;
+    backEdges: ShellMesh;
+    sleeve: SleeveMesh;
+    frontPattern: Float32Array;
+    backPattern: Float32Array;
+  },
   armFrame: { origin: number[]; x: number[]; y: number[]; z: number[] },
   body: { positions: Float32Array; triangles: ArrayLike<number> },
   shoulderY: number,
@@ -204,9 +217,17 @@ function hang(
 
   const [front, back, sleeve] = drape(
     [
-      { positions: cut.front.positions, indices: cut.front.indices, pinned: shoulders },
-      { positions: cut.back.positions, indices: cut.back.indices, pinned: shoulders },
-      { positions: left.positions, indices: left.indices, pinned: cap, firm: cuff, rest: gathered(cut.sleeve), leash: leashes(left.positions, cut.sleeve) },
+      { positions: cut.front.positions, indices: cut.front.indices, pinned: shoulders, pattern: cut.frontPattern, flat: true },
+      { positions: cut.back.positions, indices: cut.back.indices, pinned: shoulders, pattern: cut.backPattern, flat: true },
+      {
+        positions: left.positions,
+        indices: left.indices,
+        pinned: cap,
+        firm: cuff,
+        pattern: cut.sleeve.pattern,
+        rest: gathered(cut.sleeve),
+        leash: leashes(left.positions, cut.sleeve, armFrame),
+      },
     ],
     body,
   ) as [Float32Array, Float32Array, Float32Array];
@@ -238,14 +259,39 @@ function hang(
   };
 }
 
+/**
+ * A panel of the shell laid flat, as its paper pattern: each row keeps its length across (the garment's girth there,
+ * measured along the row from the panel's centre) and lies at its own height. Cloth cut from this hangs straight down
+ * from what it rests on (the bust, the shoulder blades) instead of curving back in under it, as a body-shaped shell
+ * would: a flat piece of cloth cannot take a body's double curves without folds.
+ */
+function flatPanel(panel: Float32Array): Float32Array {
+  const per = SHELL_HALF_SEGMENTS + 1;
+  const rows = panel.length / 3 / per;
+  const flat = new Float32Array(panel.length);
+  const mid = SHELL_HALF_SEGMENTS / 2;
+  for (let r = 0; r < rows; r++) {
+    const at = (k: number): number => (r * per + k) * 3;
+    const s = new Float64Array(per);
+    for (let k = mid + 1; k < per; k++) {
+      s[k] = s[k - 1]! + Math.hypot(panel[at(k)]! - panel[at(k - 1)]!, panel[at(k) + 2]! - panel[at(k - 1) + 2]!);
+    }
+    for (let k = mid - 1; k >= 0; k--) {
+      s[k] = s[k + 1]! - Math.hypot(panel[at(k)]! - panel[at(k + 1)]!, panel[at(k) + 2]! - panel[at(k + 1) + 2]!);
+    }
+    for (let k = 0; k < per; k++) flat.set([s[k]!, panel[at(k) + 1]!, 0], at(k));
+  }
+  return flat;
+}
+
 /** How far down from its top the sleeve is held where it was cut (its cap over the shoulder), cm. */
 const SLEEVE_HELD = 3.5;
 /**
- * The sleeve's own shape, in the arm's frame: as cut, but with its `extra` length added to the stretch above the cuff
- * (GATHER_SPAN long), where a long sleeve gathers. Lengths do not change with the frame, so the arm's will do.
+ * The sleeve's own shape, in the arm's frame: its pattern, but with its `extra` length added to the stretch above the
+ * cuff (GATHER_SPAN long), where a long sleeve gathers. Lengths do not change with the frame, so the arm's will do.
  */
 function gathered(sleeve: SleeveMesh): Float32Array {
-  const rest = Float32Array.from(sleeve.positions);
+  const rest = Float32Array.from(sleeve.pattern);
   if (sleeve.extra <= 0) return rest;
   const a = sleeve.cuffY + CUFF_BAND;
   const b = a + GATHER_SPAN;
@@ -259,28 +305,39 @@ function gathered(sleeve: SleeveMesh): Float32Array {
 }
 
 /**
- * Each sleeve vertex's leash (drape.ts): to the centre of its ring, a little longer than the ring's radius there (more
- * where the sleeve gathers above the cuff, which needs room to fold). `placed` is the sleeve in body coordinates.
+ * Each sleeve vertex's leash (drape.ts): to the centre of the arm's section at its ring, a little longer than the ring's radius there (more
+ * where the sleeve gathers above the cuff, which needs room to fold), and no shorter than the arm reaches from there. `placed` is the sleeve in body coordinates.
  */
-function leashes(placed: Float32Array, sleeve: SleeveMesh): { at: Float32Array; length: Float32Array } {
+function leashes(
+  placed: Float32Array,
+  sleeve: SleeveMesh,
+  frame: { origin: number[]; x: number[]; y: number[]; z: number[] },
+): { at: Float32Array; length: Float32Array; least: Float32Array } {
   const per = SLEEVE_RADIAL + 1;
   const count = placed.length / 3;
   const rings = Math.floor((count - 1) / per);
   const at = new Float32Array(placed.length);
   const length = new Float32Array(count).fill(1e6);
+  const least = new Float32Array(count);
   const gatherTop = sleeve.cuffY + CUFF_BAND + GATHER_SPAN;
   for (let r = 0; r < rings; r++) {
-    const c = [0, 0, 0];
-    for (let k = 0; k < SLEEVE_RADIAL; k++) for (let j = 0; j < 3; j++) c[j]! += placed[(r * per + k) * 3 + j]! / SLEEVE_RADIAL;
+    // the centre of the arm's section, in body coordinates
+    const [lx, ly, lz] = [0, 1, 2].map((j) => sleeve.armCentres[r * 3 + j]!) as [number, number, number];
+    const c = [0, 1, 2].map((j) => frame.origin[j]! + lx * frame.x[j]! + ly * frame.y[j]! + lz * frame.z[j]!);
     const localY = sleeve.positions[r * per * 3 + 1]!;
     const slack = sleeve.extra > 0 && localY < gatherTop ? LEASH_GATHER : LEASH_SLACK;
+    // never nearer the arm's centre than the arm reaches (the skin alone does not stop cloth pulled tight round the
+    // elbow)
+    const clear = sleeve.armClearance[r] ?? 0;
     for (let k = 0; k < per; k++) {
       const v = r * per + k;
       at.set(c, v * 3);
-      length[v] = Math.hypot(placed[v * 3]! - c[0]!, placed[v * 3 + 1]! - c[1]!, placed[v * 3 + 2]! - c[2]!) * slack;
+      const d = Math.hypot(placed[v * 3]! - c[0]!, placed[v * 3 + 1]! - c[1]!, placed[v * 3 + 2]! - c[2]!);
+      length[v] = d * slack;
+      least[v] = Math.min(d, clear);
     }
   }
-  return { at, length };
+  return { at, length, least };
 }
 
 /** How much farther than it was cut a sleeve may lie from its ring's centre; where it gathers above the cuff. */

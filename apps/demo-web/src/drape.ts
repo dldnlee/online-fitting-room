@@ -22,17 +22,28 @@ export interface ClothPiece {
   /** Vertices of a firm part (a rib cuff): between two of them, the cloth keeps its shape as it was cut. */
   firm?: ArrayLike<number>;
   /**
-   * The cloth's own shape, when it is longer along y than the one it starts in (same layout as `positions`): the
-   * links that run along y (within ALONG of it) take their lengths from here, so the cloth has more length than room
-   * and gathers. Links across, and the triangles' diagonals, keep the lengths they start with, so it does not widen.
+   * The cloth as it was cut (same layout as `positions`; any position and orientation, even flat as a paper pattern):
+   * every edge takes its length from here. Without it, from `positions`. Where the cloth starts wider or longer than
+   * it was cut (put on round a body bigger than the garment, or curved in under the bust), it is stretched, and
+   * pulls straight until the body stops it. The bends between triangles keep the curve the cloth starts with.
+   */
+  pattern?: Float32Array;
+  /**
+   * The cloth when it is longer along y than its pattern (same layout): the links that run along y (within ALONG of
+   * it) take their lengths from here instead, so the cloth has more length than room and gathers. Links across, and
+   * the triangles' diagonals, keep the pattern's lengths, so it does not widen.
    */
   rest?: Float32Array;
+  /** The pattern is the piece laid flat (a paper pattern): straight lines in it are the cloth's own distances. */
+  flat?: boolean;
   /**
    * A leash for each vertex: a fixed point (xyz, same layout as `positions`) it may get no farther from than its
    * length. Round a sleeve, the point is the centre of its ring: the sleeve can sag and gather on the arm, but cannot
-   * spread wider than it was cut (a limb inside it pushing one side out, gravity pulling the other in).
+   * spread wider than it was cut (a limb inside it pushing one side out, gravity pulling the other in). `least`, where
+   * given and positive, is how near the point it may get: where a sleeve is stretched round an arm bigger than it, it
+   * may not be pulled into the arm.
    */
-  leash?: { at: Float32Array; length: Float32Array };
+  leash?: { at: Float32Array; length: Float32Array; least?: Float32Array };
 }
 
 export interface BodySurface {
@@ -214,12 +225,14 @@ export function drape(pieces: readonly ClothPiece[], body: BodySurface, options:
 
   const leashAt = new Float32Array(n * 3);
   const leashLength = new Float32Array(n).fill(-1);
+  const leashLeast = new Float32Array(n);
   pieces.forEach((piece, pi) => {
     if (!piece.leash) return;
     const m = particleOf[pi]!;
     for (let v = 0; v < m.length; v++) {
       leashAt.set(piece.leash.at.subarray(v * 3, v * 3 + 3), m[v]! * 3);
       leashLength[m[v]!] = piece.leash.length[v]!;
+      leashLeast[m[v]!] = piece.leash.least?.[v] ?? 0;
     }
   });
 
@@ -233,49 +246,51 @@ export function drape(pieces: readonly ClothPiece[], body: BodySurface, options:
   const opposite = new Map<number, number>();
   const pair = (a: number, b: number): number => (a < b ? a * n + b : b * n + a);
   const len = (a: number, b: number): number => Math.hypot(x[a * 3]! - x[b * 3]!, x[a * 3 + 1]! - x[b * 3 + 1]!, x[a * 3 + 2]! - x[b * 3 + 2]!);
-  const restX = Float32Array.from(x);
-  pieces.forEach((piece, pi) => {
-    if (!piece.rest) return;
-    const m = particleOf[pi]!;
-    for (let v = 0; v < m.length; v++) restX.set(piece.rest.subarray(v * 3, v * 3 + 3), m[v]! * 3);
-  });
-  const restLen = (a: number, b: number): number => {
-    const dx = restX[a * 3]! - restX[b * 3]!;
-    const dy = restX[a * 3 + 1]! - restX[b * 3 + 1]!;
-    const dz = restX[a * 3 + 2]! - restX[b * 3 + 2]!;
-    const l = Math.hypot(dx, dy, dz);
-    return Math.abs(dy) >= l * ALONG ? l : len(a, b);
+  // a link's length in its own piece's pattern (pieces' patterns may lie anywhere: each is measured on its own)
+  const restIn = (piece: ClothPiece, va: number, vb: number): number => {
+    const at = (p: Float32Array): [number, number] => {
+      const dx = p[va * 3]! - p[vb * 3]!;
+      const dy = p[va * 3 + 1]! - p[vb * 3 + 1]!;
+      const dz = p[va * 3 + 2]! - p[vb * 3 + 2]!;
+      return [Math.hypot(dx, dy, dz), Math.abs(dy)];
+    };
+    if (piece.rest) {
+      const [l, dy] = at(piece.rest);
+      if (dy >= l * ALONG) return l;
+    }
+    return at(piece.pattern ?? piece.positions)[0];
   };
   const firm = new Uint8Array(n);
   pieces.forEach((piece, pi) => {
     for (const v of Array.from(piece.firm ?? [])) firm[particleOf[pi]![v]!] = 1;
   });
   // kind of link: 0 cloth, 1 bend, 2 firm (held either way, fully)
-  const link = (a: number, b: number, bend: boolean): void => {
+  const link = (a: number, b: number, kind: 0 | 1, rest: number): void => {
     const k = pair(a, b);
     if (a === b || seen.has(k)) return;
     seen.add(k);
-    const rest = restLen(a, b);
     if (rest <= 1e-4) return;
     la.push(a);
     lb.push(b);
     lrest.push(rest);
-    lbend.push(firm[a] && firm[b] ? 2 : bend ? 1 : 0);
+    lbend.push(firm[a] && firm[b] ? 2 : kind);
   };
   pieces.forEach((piece, pi) => {
     const m = particleOf[pi]!;
     const tri = piece.indices;
     for (let t = 0; t < tri.length; t += 3) {
-      const v = [m[tri[t]!]!, m[tri[t + 1]!]!, m[tri[t + 2]!]!];
+      const local = [tri[t]!, tri[t + 1]!, tri[t + 2]!];
+      const v = local.map((i) => m[i]!);
       for (let e = 0; e < 3; e++) {
         const a = v[e]!;
         const b = v[(e + 1) % 3]!;
         const c = v[(e + 2) % 3]!;
-        link(a, b, false);
+        link(a, b, 0, restIn(piece, local[e]!, local[(e + 1) % 3]!));
         const ek = pair(a, b);
         const other = opposite.get(ek);
+        // a bend keeps the curve the cloth starts with (a flat pattern would want to lie flat again)
         if (other === undefined) opposite.set(ek, c);
-        else if (other !== c) link(other, c, true);
+        else if (other !== c) link(other, c, 1, len(other, c));
       }
     }
   });
@@ -290,24 +305,34 @@ export function drape(pieces: readonly ClothPiece[], body: BodySurface, options:
   // (within its own piece: a sleeve tethered to the body's shoulder would be pulled in sideways)
   const tether = new Int32Array(n).fill(-1);
   const reach = new Float32Array(n);
-  particleOf.forEach((m) => {
-    const own = [...new Set(Array.from(m))];
-    const allHeld = own.filter((i) => invMass[i] === 0);
+  pieces.forEach((piece, pi) => {
+    const m = particleOf[pi]!;
+    // in a flat pattern a straight line is the cloth's own shortest way between two points: the tether is exactly
+    // as long as the cloth allows. Otherwise the distance the cloth starts at will do, with a little slack
+    const flat = piece.flat === true && piece.pattern !== undefined;
+    const p = flat ? piece.pattern! : piece.positions;
+    const slack = flat ? 1 : TETHER_SLACK;
+    const allHeld: number[] = [];
+    for (let v = 0; v < m.length; v++) if (invMass[m[v]!] === 0) allHeld.push(v);
     // a few hundred anchors are plenty: a tether to an anchor a little farther off is only a little looser
     const stride = Math.max(1, Math.ceil(allHeld.length / 300));
     const held = allHeld.filter((_, i) => i % stride === 0);
     if (held.length === 0) return;
-    for (const i of own) {
+    for (let v = 0; v < m.length; v++) {
+      const i = m[v]!;
       if (invMass[i] === 0 || tether[i]! >= 0) continue;
       let best = Infinity;
+      let anchor = -1;
       for (const h of held) {
-        const d = len(i, h);
+        const d = Math.hypot(p[v * 3]! - p[h * 3]!, p[v * 3 + 1]! - p[h * 3 + 1]!, p[v * 3 + 2]! - p[h * 3 + 2]!);
         if (d < best) {
           best = d;
-          tether[i] = h;
+          anchor = h;
         }
       }
-      reach[i] = best * TETHER_SLACK;
+      // never shorter than the cloth starts (a piece put on stretched is not yanked in by its tethers)
+      tether[i] = m[anchor]!;
+      reach[i] = Math.max(best * slack, flat ? 0 : best);
     }
   });
 
@@ -409,20 +434,6 @@ export function drape(pieces: readonly ClothPiece[], body: BodySurface, options:
         x[b + 2]! -= dz * s * wb;
       }
       for (let i = 0; i < n; i++) {
-        const l = leashLength[i]!;
-        if (l < 0 || invMass[i] === 0) continue;
-        const o = i * 3;
-        const dx = x[o]! - leashAt[o]!;
-        const dy = x[o + 1]! - leashAt[o + 1]!;
-        const dz = x[o + 2]! - leashAt[o + 2]!;
-        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (d <= l) continue;
-        const f = l / d;
-        x[o] = leashAt[o]! + dx * f;
-        x[o + 1] = leashAt[o + 1]! + dy * f;
-        x[o + 2] = leashAt[o + 2]! + dz * f;
-      }
-      for (let i = 0; i < n; i++) {
         const h = tether[i]!;
         if (h < 0) continue;
         const o = i * 3;
@@ -435,6 +446,23 @@ export function drape(pieces: readonly ClothPiece[], body: BodySurface, options:
         x[o] = x[h * 3]! + dx * f;
         x[o + 1] = x[h * 3 + 1]! + dy * f;
         x[o + 2] = x[h * 3 + 2]! + dz * f;
+      }
+      // the leashes last: they are the hard limits
+      for (let i = 0; i < n; i++) {
+        const l = leashLength[i]!;
+        if (l < 0 || invMass[i] === 0) continue;
+        const o = i * 3;
+        const dx = x[o]! - leashAt[o]!;
+        const dy = x[o + 1]! - leashAt[o + 1]!;
+        const dz = x[o + 2]! - leashAt[o + 2]!;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const least = leashLeast[i]!;
+        if (d <= l && d >= least) continue;
+        if (d < 1e-6) continue;
+        const f = (d > l ? l : least) / d;
+        x[o] = leashAt[o]! + dx * f;
+        x[o + 1] = leashAt[o + 1]! + dy * f;
+        x[o + 2] = leashAt[o + 2]! + dz * f;
       }
     }
   }

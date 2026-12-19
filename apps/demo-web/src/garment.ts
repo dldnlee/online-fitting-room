@@ -13,8 +13,12 @@
  *
  * The shell is the garment as cut. drape.ts then lets it hang as cloth (morphScene.ts).
  *
- * Where the garment would be tighter than the body it hugs the body instead of cutting into it. Sleeve width,
- * the short-sleeve length and the fabric thickness are not in any size chart, so they are assumptions (below).
+ * The garment's own size never depends on the body: a size is the same cloth whoever wears it. Each ring of the shell
+ * has the garment's own outline (`cut`, from the chart alone: its girths, its shoulder width, its neckline, its
+ * chest, waist and hip lines a fixed distance below the neck) and where it is placed on this body (`r`). The two
+ * differ only where the body is bigger than the garment: the placed shell clears the body there, and the cloth
+ * (drape.ts, which takes its lengths from the cut) is stretched over it. Sleeve width, the short-sleeve length,
+ * the neckline and the fabric thickness are not in any size chart, so they are assumptions (below).
  *
  * Tops only. Units: cm, in the mannequin's body coordinates (see bodyGeometry.ts).
  */
@@ -45,22 +49,39 @@ import {
 
 /** Gap kept between skin and fabric where the garment is as tight as the body, cm. */
 export const FABRIC = 0.4;
-/** A short sleeve ends this fraction of the arm length below the shoulder. */
-export const SHORT_SLEEVE_FRACTION = 0.32;
 /** Garment length when the chart gives none: back length plus this, cm (the middle of the engine's top range). */
 export const DEFAULT_LENGTH_OVER_BACK = 26;
-/** The hem is never placed below this fraction of body height: lower, the legs would poke through the shell. */
-export const LOWEST_HEM = 0.4;
+/** The hem is never placed below this fraction of body height (mid-thigh: a tunic or a dress is not a top). */
+export const LOWEST_HEM = 0.3;
 /** A sleeve's girth where it leaves the body, as a share of the garment's chest girth (sleeve widths are not charted). */
 const SLEEVE_TOP_GIRTH_SHARE = 0.36;
-/** The cuff's girth is taken from the arm this far above the wrist (below it the hand widens the arm's sections), cm. */
-const WRIST_ABOVE = 2;
-/** A long sleeve's cuff is this much looser than the arm where it ends, cm. */
-const CUFF_EASE = 5;
+/** A long sleeve's cuff girth, as a share of the garment's chest girth (a rib cuff of about 21 cm on a 110 cm chest). */
+const CUFF_GIRTH_SHARE = 0.19;
+/** A short sleeve's length from the shoulder seam, cm. */
+export const SHORT_SLEEVE_CM = 18;
+/**
+ * How far the neckline dips below the base of the neck at the centre front, and at the centre back, as shares of the
+ * garment's chest girth (a crew neck: about 7 cm and 1.5 cm on a 110 cm chest). The neckline curves up from there to
+ * the sides of the neck. A flat lay's photo shows the inside of the back through the neck opening, above the front
+ * collar: cut at this depth, the shell's edge meets the collar printed in the photo.
+ */
+const FRONT_NECK_DROP_SHARE = 0.065;
+const BACK_NECK_DROP_SHARE = 0.014;
+/** The neckline's girth at the base of the neck, as a share of the garment's chest girth (about 40 cm on 104 cm). */
+const NECK_GIRTH_SHARE = 0.39;
+/**
+ * How far below the base of the neck the garment's chest, waist and hip lines are, cm: where a pattern for a
+ * 170 cm wearer puts them. They are the garment's, not the body's: a taller wearer does not move them.
+ */
+export const CHEST_BELOW_NECK = 22;
+export const WAIST_BELOW_NECK = 39;
+export const HIP_BELOW_NECK = 56;
 /** A short sleeve's opening, as a share of its girth at the top. */
 const SHORT_SLEEVE_OPENING = 0.9;
-/** A long sleeve may be this much longer than the arm, cm (the rest gathers above the cuff). */
-const MAX_CUFF_PAST_WRIST = 5;
+/** A sleeve is put on this much wider than the arm's sections, at least (they miss the point of the bent elbow). */
+const ARM_MARGIN = 1.08;
+/** A long sleeve may be this much longer than the arm, cm (it gathers above the cuff; longer would cover the hand). */
+const MAX_CUFF_PAST_WRIST = 12;
 /** Heights, relative to a ring's own, at which the body's outline also has to stay clear of the cloth, cm. */
 const CLEARANCE_HEIGHTS = [-0.8, -0.4, 0.4, 0.8];
 /** How strongly the garment's outline is rounded off over a ring's angles (Gaussian sigma, in samples of 64). */
@@ -124,6 +145,8 @@ export function garmentSpecFromChart(chart: SizeChart, entry: SizeChartEntry): G
 export interface Ring extends OutlineRing {
   /** The garment's girth here, from the chart. The shell's own perimeter is larger where it hugs the body. */
   girth: number;
+  /** The garment's own outline here (same centre and angles as `r`): `r` is this, moved out where the body is in the way. */
+  cut: number[];
 }
 
 export interface TopFrame {
@@ -137,6 +160,32 @@ export interface TopFrame {
   hemFlatWidthCm: number;
   /** Rings from the hem (first) up to the neck (last). */
   rings: Ring[];
+  /** How far the neckline dips below `neckY` at the centre front and the centre back, cm. */
+  frontNeckDrop: number;
+  backNeckDrop: number;
+}
+
+/**
+ * Height of the neckline at angle theta (0 = the wearer's left side, PI / 2 = the centre front, 3 PI / 2 = the
+ * centre back): the base of the neck at the sides, dipping in a U to the front and the back.
+ */
+export function necklineY(frame: TopFrame, theta: number): number {
+  const s = Math.sin(theta);
+  return frame.neckY - (s > 0 ? frame.frontNeckDrop : frame.backNeckDrop) * s * s;
+}
+
+/** The shell's point at angle theta and height y, between its rings (x, z). */
+function shellPointAt(frame: TopFrame, theta: number, y: number, inset = 0): [number, number] {
+  const { rings } = frame;
+  let i = 0;
+  while (i < rings.length - 2 && rings[i + 1]!.y < y) i++;
+  const a = rings[i]!;
+  const b = rings[Math.min(i + 1, rings.length - 1)]!;
+  const t = b.y > a.y ? Math.min(1, Math.max(0, (y - a.y) / (b.y - a.y))) : 0;
+  const radius = ringRadiusAt(a.r, theta) * (1 - t) + ringRadiusAt(b.r, theta) * t - inset;
+  const cx = a.cx * (1 - t) + b.cx * t;
+  const cz = a.cz * (1 - t) + b.cz * t;
+  return [cx + radius * Math.cos(theta), cz + radius * Math.sin(theta)];
 }
 
 export function defaultLength(p: BodyParams): number {
@@ -145,29 +194,34 @@ export function defaultLength(p: BodyParams): number {
 }
 
 /**
- * How much wider than the body's shoulders the shell may be at shoulder height, cm. A garment whose shoulders are
- * wider still has dropped shoulders: the extra width hangs down over the top of the arm (the sleeve's job), it does
- * not stand out sideways as a shelf.
+ * How much wider than the body's shoulders the shell may be at shoulder height, cm (negative: narrower). The body
+ * panels end a little inside the shoulder point, under the top of the sleeve, which carries on over the shoulder: a
+ * panel reaching past it ends in a squared-off corner standing out over the arm. A garment whose shoulders are wider
+ * has dropped shoulders: the extra width lies down the arm (the sleeve's job), not out sideways as a shelf.
  */
-const SHOULDER_OVERHANG = 2;
+const SHOULDER_OVERHANG = -3;
 
-/** Garment girth by height: the chart's chest / waist / hip, the garment's shoulder width, a neck opening. */
+/**
+ * The shell's width at the shoulder seam. Wider garment shoulders than the body's are dropped shoulders: the width
+ * beyond SHOULDER_OVERHANG lies down the arm, so it is added to the sleeve's length instead (see buildSleeve).
+ */
 function shoulderWidthOf(spec: GarmentSpec, model: BodyModel): number {
   const body = model.shoulderHalfWidth * 2;
   return Math.min(spec.shoulder ?? body + 1, body + SHOULDER_OVERHANG);
 }
 
+/** Garment girth by height: the chart's chest / waist / hip, the garment's shoulder width, a neck opening. */
 function makeGirthFn(p: BodyParams, spec: GarmentSpec, model: BodyModel): (y: number) => number {
   const shoulderWidth = shoulderWidthOf(spec, model);
-  const neckGirth = ringPerimeter(ringAt(model.torso, levelY(p, model, H.neckBase)).r);
+  const neckY = levelY(p, model, H.neckBase);
   const waist = spec.waist ?? spec.chest;
   const hip = spec.hip ?? waist;
   const keys: Array<[number, number]> = [
-    [levelY(p, model, H.hip), hip],
-    [levelY(p, model, H.waist), waist],
-    [levelY(p, model, H.chest), spec.chest],
+    [neckY - HIP_BELOW_NECK, hip],
+    [neckY - WAIST_BELOW_NECK, waist],
+    [neckY - CHEST_BELOW_NECK, spec.chest],
     [levelY(p, model, H.shoulder), ellipsePerimeter(shoulderWidth / 2, shoulderWidth / 2 / SHOULDER_ASPECT)],
-    [levelY(p, model, H.neckBase), neckGirth * 1.1],
+    [neckY, NECK_GIRTH_SHARE * spec.chest],
   ];
   return makeInterpolator(keys.map((k) => k[0]), keys.map((k) => k[1]));
 }
@@ -232,7 +286,7 @@ export function topFrame(p: BodyParams, spec: GarmentSpec, model: BodyModel = bu
   const shoulderY = levelY(p, model, H.shoulder);
   const shoulderWidth = shoulderWidthOf(spec, model);
 
-  const keyYs = [hemY, levelY(p, model, H.waist), levelY(p, model, H.chest), shoulderY, neckY].filter(
+  const keyYs = [hemY, neckY - HIP_BELOW_NECK, neckY - WAIST_BELOW_NECK, neckY - CHEST_BELOW_NECK, shoulderY, neckY].filter(
     (y) => y >= hemY && y <= neckY,
   );
   // 1. the shape cloth takes at each height: the body's outline, rounded off the looser the garment is (loose cloth
@@ -267,8 +321,9 @@ export function topFrame(p: BodyParams, spec: GarmentSpec, model: BodyModel = bu
   const rings: Ring[] = raw.map((ri, i) => {
     const shape = hang[i]!;
     const scale = Math.abs(ri.y - shoulderY) < 1e-9 ? shoulderWidth / ringWidth(shape) : ri.girth / ringPerimeter(shape);
-    const r = shape.map((v, k) => Math.max(v * scale, ri.bound[k]! + FABRIC));
-    return { y: ri.y, cx: ri.body.cx, cz: ri.body.cz, r, girth: ri.girth };
+    const cut = shape.map((v) => v * scale);
+    const r = cut.map((v, k) => Math.max(v, ri.bound[k]! + FABRIC));
+    return { y: ri.y, cx: ri.body.cx, cz: ri.body.cz, r, girth: ri.girth, cut };
   });
 
   return {
@@ -276,6 +331,8 @@ export function topFrame(p: BodyParams, spec: GarmentSpec, model: BodyModel = bu
     hemY,
     lengthCm,
     texWidthCm: Math.max(...rings.map((r) => r.girth)) / 2,
+    frontNeckDrop: FRONT_NECK_DROP_SHARE * spec.chest,
+    backNeckDrop: BACK_NECK_DROP_SHARE * spec.chest,
     hemFlatWidthCm: girthAt(hemY) / 2,
     rings,
   };
@@ -312,22 +369,33 @@ export function buildShellHalf(frame: TopFrame, side: 'front' | 'back'): ShellMe
   rings.forEach((ring, r) => {
     const xs: number[] = [];
     const zs: number[] = [];
+    const ys: number[] = [];
     for (let k = 0; k <= n; k++) {
       // from the left seam (180 deg) over the front (or the back) to the right seam (0 / 360 deg)
       const theta = Math.PI - zSign * (Math.PI * k) / n;
+      // above the neckline there is no cloth: those points close up onto the neckline
+      const top = necklineY(frame, theta);
+      if (ring.y > top) {
+        const [x, z] = shellPointAt(frame, theta, top);
+        xs.push(x);
+        zs.push(z);
+        ys.push(top);
+        continue;
+      }
       const radius = ringRadiusAt(ring.r, theta);
       xs.push(ring.cx + radius * Math.cos(theta));
       zs.push(ring.cz + radius * Math.sin(theta));
+      ys.push(ring.y);
     }
     const arc: number[] = [0];
     for (let k = 1; k <= n; k++) arc.push(arc[k - 1]! + Math.hypot(xs[k]! - xs[k - 1]!, zs[k]! - zs[k - 1]!));
     const total = arc[n]!;
     const halfPanel = ring.girth / 4; // half of the flat width: from the panel's centre to its edge
-    const v = 1 - (frame.neckY - ring.y) / frame.lengthCm;
     for (let k = 0; k <= n; k++) {
       const i = r * perRing + k;
-      positions.set([xs[k]!, ring.y, zs[k]!], i * 3);
+      positions.set([xs[k]!, ys[k]!, zs[k]!], i * 3);
       const sFrac = (arc[k]! - total / 2) / (total / 2); // -1 .. +1 across the panel
+      const v = 1 - (frame.neckY - ys[k]!) / frame.lengthCm;
       uvs.set([0.5 + (uSign * sFrac * halfPanel) / frame.texWidthCm, v], i * 2);
     }
   });
@@ -361,43 +429,41 @@ export function buildShellEdges(frame: TopFrame, side: 'front' | 'back'): ShellM
   const neck = frame.rings[frame.rings.length - 1]!;
   const lift = 0.12; // how far the band rises (hem) or drops (neckline) as it turns inwards
 
-  // rows: hem outer, hem inner, neckline inner, neckline outer
-  const rows: Array<{ ring: Ring; inset: number; y: number }> = [
-    { ring: hem, inset: 0, y: hem.y },
-    { ring: hem, inset: EDGE_THICKNESS, y: hem.y + lift },
-    { ring: neck, inset: EDGE_THICKNESS, y: neck.y - lift },
-    { ring: neck, inset: 0, y: neck.y },
+  // rows: hem outer, hem inner, neckline inner, neckline outer (the neckline dips at the front and back: necklineY)
+  const rows: Array<{ ring: Ring; inset: number; lift: number; neckline: boolean }> = [
+    { ring: hem, inset: 0, lift: 0, neckline: false },
+    { ring: hem, inset: EDGE_THICKNESS, lift, neckline: false },
+    { ring: neck, inset: EDGE_THICKNESS, lift: -lift, neckline: true },
+    { ring: neck, inset: 0, lift: 0, neckline: true },
   ];
   const positions = new Float32Array(rows.length * perRow * 3);
   const uvs = new Float32Array(rows.length * perRow * 2);
-  rows.forEach(({ ring, inset, y }, row) => {
-    const xs: number[] = [];
-    const zs: number[] = [];
-    for (let k = 0; k <= n; k++) {
-      const theta = Math.PI - (zSign * (Math.PI * k)) / n;
-      const radius = ringRadiusAt(ring.r, theta) - inset;
-      xs.push(ring.cx + radius * Math.cos(theta));
-      zs.push(ring.cz + radius * Math.sin(theta));
+  const point = (ring: Ring, neckline: boolean, theta: number, inset: number): [number, number, number] => {
+    if (neckline) {
+      const y = necklineY(frame, theta);
+      const [x, z] = shellPointAt(frame, theta, y, inset);
+      return [x, y, z];
     }
-    // arc length of the outer ring decides u, as for the panel
+    const radius = ringRadiusAt(ring.r, theta) - inset;
+    return [ring.cx + radius * Math.cos(theta), ring.y, ring.cz + radius * Math.sin(theta)];
+  };
+  rows.forEach(({ ring, inset, lift: rise, neckline }, row) => {
+    const thetas = Array.from({ length: n + 1 }, (_, k) => Math.PI - (zSign * (Math.PI * k)) / n);
+    const inner = thetas.map((t) => point(ring, neckline, t, inset));
+    // arc length along the outer edge decides u, as for the panel
+    const outer = thetas.map((t) => point(ring, neckline, t, 0));
     const outerArc: number[] = [0];
     for (let k = 1; k <= n; k++) {
-      const a0 = Math.PI - (zSign * (Math.PI * (k - 1))) / n;
-      const a1 = Math.PI - (zSign * (Math.PI * k)) / n;
-      const r0 = ringRadiusAt(ring.r, a0);
-      const r1 = ringRadiusAt(ring.r, a1);
-      outerArc.push(
-        outerArc[k - 1]! + Math.hypot(r1 * Math.cos(a1) - r0 * Math.cos(a0), r1 * Math.sin(a1) - r0 * Math.sin(a0)),
-      );
+      outerArc.push(outerArc[k - 1]! + Math.hypot(outer[k]![0] - outer[k - 1]![0], outer[k]![2] - outer[k - 1]![2]));
     }
     const total = outerArc[n]!;
     const halfPanel = ring.girth / 4;
-    const v = 1 - (frame.neckY - ring.y) / frame.lengthCm;
     for (let k = 0; k <= n; k++) {
       const i = row * perRow + k;
-      positions.set([xs[k]!, y, zs[k]!], i * 3);
+      const [x, y, z] = inner[k]!;
+      positions.set([x, y + rise, z], i * 3);
       const sFrac = (outerArc[k]! - total / 2) / (total / 2);
-      uvs.set([0.5 + (uSign * sFrac * halfPanel) / frame.texWidthCm, v], i * 2);
+      uvs.set([0.5 + (uSign * sFrac * halfPanel) / frame.texWidthCm, 1 - (frame.neckY - y) / frame.lengthCm], i * 2);
     }
   });
 
@@ -436,6 +502,16 @@ export interface SleeveMesh extends TubeMesh {
    * sleeve does.
    */
   extra: number;
+  /** The sleeve as cut (same layout as `positions`): its own girths from the chart, before it is moved clear of the arm. */
+  pattern: Float32Array;
+  /**
+   * For each ring of the tube (as laid out in `positions`), how far from the ring's centre the arm reaches, with a
+   * margin: no part of the sleeve may come nearer its centre than this. 0 where it does not apply (the cuff's turned-in
+   * edge, the dome over the shoulder).
+   */
+  armClearance: Float32Array;
+  /** For each ring, the centre of the arm's section there (x, y, z in the arm's frame): the sleeve hangs off-centre. */
+  armCentres: Float32Array;
 }
 
 export const SLEEVE_RADIAL = 32;
@@ -489,35 +565,55 @@ export function buildSleeve(p: BodyParams, spec: GarmentSpec, model: BodyModel =
   const reach = armLengthOf(p, model);
   // the sleeve covers the arm up to the top of its rounded shoulder cap, and closes over that with a small dome
   const topY = arm[arm.length - 1]!.y;
-  const full =
-    spec.sleeveLength !== undefined
-      ? Math.min(Math.max(spec.sleeveLength - ARM_PIVOT_INSET, 8), reach + MAX_CUFF_PAST_WRIST)
-      : SHORT_SLEEVE_FRACTION * reach;
+  // a dropped shoulder's seam lies down the arm, and the sleeve is measured from there
+  const dropped = Math.max(0, ((spec.shoulder ?? 0) - shoulderWidthOf(spec, model)) / 2);
+  const own = (spec.sleeveLength ?? SHORT_SLEEVE_CM + ARM_PIVOT_INSET) - ARM_PIVOT_INSET + dropped;
+  const full = Math.min(Math.max(own, 8), reach + MAX_CUFF_PAST_WRIST);
   const drop = Math.min(full, reach);
   const cuffY = -drop;
-  const looseness = Math.min(1.6, Math.max(1.08, 1 + 0.6 * (spec.chest / p.chest - 1)));
   // the sleeve's girth where it leaves the body follows the garment's chest (a roomy body has roomy sleeves); a long
-  // sleeve narrows to a cuff a little looser than the wrist, a short one stays open
+  // sleeve narrows to a rib cuff, a short one stays open. Both from the chart alone
   const topGirth = SLEEVE_TOP_GIRTH_SHARE * spec.chest;
-  const cuffGirth =
-    spec.sleeveLength !== undefined
-      ? ringPerimeter(ringAt(arm, Math.max(cuffY, WRIST_ABOVE - reach)).r) + CUFF_EASE
-      : topGirth * SHORT_SLEEVE_OPENING;
+  const cuffGirth = spec.sleeveLength !== undefined ? CUFF_GIRTH_SHARE * spec.chest : topGirth * SHORT_SLEEVE_OPENING;
 
-  // a round tube around the arm's own (slightly oval) section: as wide as the arm's widest point, as the looseness
-  // asks for, or as the sleeve's own girth there, whichever is most
+  // a round tube as cut, and placed: around the arm's own (slightly oval) section, at least as wide as the arm's
+  // widest point (where the arm is bigger than the sleeve, the cloth is stretched over it)
+  const cutRings: Array<{ y: number; r: number; cx: number; cz: number }> = [];
+  const clearance: number[] = [0]; // (the cuff's turned-in edge comes first)
+  const centres: number[][] = [];
+  // which way is up across the arm (in the arm's own x / z), when the body model knows how the arm hangs: a sleeve
+  // wider than the arm rests on top of it and its extra width hangs below, it does not stand up over the shoulder
+  const frame = (model as Partial<{ armFrame: { x: number[]; z: number[] } }>).armFrame;
+  const upX = frame ? frame.x[1]! : 0;
+  const upZ = frame ? frame.z[1]! : 0;
+  const upLength = Math.hypot(upX, upZ);
+  const up: [number, number] = upLength > 1e-6 ? [upX / upLength, upZ / upLength] : [0, 0];
   const rings = ringHeights([cuffY, topY], 2).map((y) => {
     const ring = ringAt(arm, y);
+    // along the cloth: a sleeve cut longer than it hangs is gathered, so it tapers over the cloth's own length
     const along = Math.min(1, Math.max(0, (y - cuffY) / (topY - cuffY)));
-    const own = (cuffGirth + (topGirth - cuffGirth) * along) / (2 * Math.PI);
-    const equivalent = (ringPerimeter(ring.r) * looseness) / (2 * Math.PI);
-    const widest = Math.max(...ring.r); // the tube is centred on the ring's own centre, so its offset needs no allowance
-    return { y, r: Math.max(equivalent, widest, own) + FABRIC, cx: ring.cx, cz: ring.cz };
+    const cut = (cuffGirth + (topGirth - cuffGirth) * along) / (2 * Math.PI) + FABRIC;
+    // the tube is centred on the ring's own centre, so its offset needs no allowance; the arm's sections a little above
+    // and below count too, and a margin for the bent elbow, whose point the sections miss (where the sleeve is put on
+    // only: the cloth's own size is `cut`)
+    const widest = Math.max(...[-1, 0, 1].map((d) => Math.max(...ringAt(arm, y + d).r))) * ARM_MARGIN + FABRIC;
+    cutRings.push({ y, r: cut, cx: ring.cx, cz: ring.cz });
+    clearance.push(widest);
+    centres.push([ring.cx, y, ring.cz]);
+    const hang = Math.max(0, cut - widest);
+    return { y, r: Math.max(cut, widest), cx: ring.cx - up[0] * hang, cz: ring.cz - up[1] * hang };
   });
-  const capRing = rings[rings.length - 1]!;
-  for (const [rise, scale] of CAP_DOME) rings.push({ ...capRing, y: capRing.y + rise, r: capRing.r * scale });
-  // the cuff turns inwards, so the sleeve's edge has a thickness
-  const cuff = rings[0]!;
-  rings.unshift({ ...cuff, y: cuff.y + 0.12, r: cuff.r - EDGE_THICKNESS });
-  return { ...buildTube(rings, topY), cuffY, extra: full - drop };
+  const finish = (list: Array<{ y: number; r: number; cx: number; cz: number }>): typeof list => {
+    const capRing = list[list.length - 1]!;
+    for (const [rise, scale] of CAP_DOME) list.push({ ...capRing, y: capRing.y + rise, r: capRing.r * scale });
+    // the cuff turns inwards, so the sleeve's edge has a thickness
+    const cuff = list[0]!;
+    list.unshift({ ...cuff, y: cuff.y + 0.12, r: cuff.r - EDGE_THICKNESS });
+    return list;
+  };
+  const pattern = buildTube(finish(cutRings), topY).positions;
+  const armClearance = Float32Array.from([...clearance, ...CAP_DOME.map(() => 0)]);
+  const top = centres[centres.length - 1]!;
+  const armCentres = Float32Array.from([centres[0]!, ...centres, ...CAP_DOME.map(() => top)].flat());
+  return { ...buildTube(finish(rings), topY), cuffY, extra: full - drop, pattern, armClearance, armCentres };
 }

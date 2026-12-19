@@ -3,11 +3,14 @@ import type { SizeChart } from '@fitting-room/fit-engine';
 import { ARM_PIVOT_INSET, H, armLength, layoutY, type BodyParams } from './bodyGeometry';
 import { RADIAL, bodyOutline, buildBodyModel, ringAt, ringPerimeter, ringWidth, type Ring as OutlineRing } from './bodyModel';
 import {
+  CHEST_BELOW_NECK,
+  SLEEVE_RADIAL,
+  SHORT_SLEEVE_CM,
+  WAIST_BELOW_NECK,
   EDGE_THICKNESS,
   FABRIC,
   LOWEST_HEM,
   SHELL_HALF_SEGMENTS,
-  SHORT_SLEEVE_FRACTION,
   buildShellEdges,
   buildShellHalf,
   buildSleeve,
@@ -108,8 +111,8 @@ describe('topFrame', () => {
   it('is as wide at the waist and hip as at the chest when the chart lists only the chest (a straight cut)', () => {
     const f = topFrame(body, tee);
     const at = (y: number) => f.rings.find((r) => Math.abs(r.y - y) < 1e-6)!;
-    expect(at(layoutY(body, H.waist)).girth).toBeCloseTo(104, 6);
-    expect(at(layoutY(body, H.chest)).girth).toBeCloseTo(104, 6);
+    expect(at(layoutY(body, H.neckBase) - WAIST_BELOW_NECK).girth).toBeCloseTo(104, 6);
+    expect(at(layoutY(body, H.neckBase) - CHEST_BELOW_NECK).girth).toBeCloseTo(104, 6);
     expect(f.hemFlatWidthCm).toBeCloseTo(52, 6);
     expect(f.texWidthCm).toBeCloseTo(52, 6);
   });
@@ -117,12 +120,12 @@ describe('topFrame', () => {
   it('shapes the garment by the charted waist and hip when it lists them', () => {
     const f = topFrame(body, { chest: 104, waist: 88, hip: 100, length: 66 });
     const at = (y: number) => f.rings.find((r) => Math.abs(r.y - y) < 1e-6)!;
-    expect(at(layoutY(body, H.waist)).girth).toBeCloseTo(88, 6);
+    expect(at(layoutY(body, H.neckBase) - WAIST_BELOW_NECK).girth).toBeCloseTo(88, 6);
     expect(f.hemFlatWidthCm).toBeCloseTo(50, 6);
   });
 
   describe('rings', () => {
-    const chestY = layoutY(body, H.chest);
+    const chestY = layoutY(body, H.neckBase) - CHEST_BELOW_NECK;
     const frameRing = (f: TopFrame, y: number) => f.rings.find((r) => Math.abs(r.y - y) < 1e-6)!;
 
     it('have the charted circumference where the garment is looser than the body', () => {
@@ -187,12 +190,13 @@ describe('topFrame', () => {
       }
     });
 
-    it('have the charted shoulder width at the shoulders, and stay outside a narrower garment', () => {
+    it('end the body panels at the shoulders, and stay outside a narrower garment', () => {
       const shoulderY = layoutY(body, H.shoulder);
       const half = (f: TopFrame): number => ringWidth(frameRing(f, shoulderY).r) / 2;
-      expect(half(topFrame(body, { ...tee, shoulder: 40 }))).toBeCloseTo(20, 6);
-      // dropped shoulders (a 46 cm garment on 39 cm shoulders): the extra width hangs down the arm, not out as a shelf
-      expect(half(topFrame(body, { ...tee, shoulder: 46 }))).toBeCloseTo(20.5, 6);
+      // the panels end at the shoulder point (the sleeve's top carries on over it), however wide the garment's
+      // shoulders: the rest lies down the arm (buildSleeve), not out as a shelf
+      expect(half(topFrame(body, { ...tee, shoulder: 46 }))).toBeCloseTo(half(topFrame(body, { ...tee, shoulder: 40 })), 6);
+      expect(half(topFrame(body, { ...tee, shoulder: 46 }))).toBeLessThan(39 / 2 + 1);
       // a garment narrower than the body's 39 cm shoulders cannot be narrower than the body
       expect(half(topFrame(body, { ...tee, shoulder: 30 }))).toBeGreaterThanOrEqual(19.5);
     });
@@ -261,7 +265,7 @@ describe('buildShellHalf', () => {
   });
 
   it('maps the centre of a panel to the middle of the texture and its seams to the panel edges', () => {
-    const r = frame.rings.findIndex((ring) => Math.abs(ring.y - layoutY(body, H.chest)) < 1e-6);
+    const r = frame.rings.findIndex((ring) => Math.abs(ring.y - (layoutY(body, H.neckBase) - CHEST_BELOW_NECK)) < 1e-6);
     const ring = frame.rings[r]!;
     const edge = ring.girth / 4 / frame.texWidthCm; // half the flat width, as a share of the texture
     const u = (mesh: typeof front, k: number): number => mesh.uvs[(r * perRing + k) * 2]!;
@@ -291,7 +295,7 @@ describe('buildShellHalf', () => {
     // garment tighter than the body: the shell is bigger than the garment, the panel still spans seam to seam
     const f = topFrame(body, { chest: 70, length: 66 });
     const half = buildShellHalf(f, 'front');
-    const r = f.rings.findIndex((ring) => Math.abs(ring.y - layoutY(body, H.chest)) < 1e-6);
+    const r = f.rings.findIndex((ring) => Math.abs(ring.y - (layoutY(body, H.neckBase) - CHEST_BELOW_NECK)) < 1e-6);
     expect(half.uvs[(r * perRing) * 2]!).toBeCloseTo(0.5 - f.rings[r]!.girth / 4 / f.texWidthCm, 6);
   });
 });
@@ -310,12 +314,12 @@ describe('buildSleeve', () => {
   });
 
   it('keeps a long sleeve from gathering without end, and from vanishing', () => {
-    expect(buildSleeve(body, { chest: 104, sleeveLength: 90 }).extra).toBeCloseTo(5, 6);
+    expect(buildSleeve(body, { chest: 104, sleeveLength: 90 }).extra).toBeCloseTo(12, 6);
     expect(buildSleeve(body, { chest: 104, sleeveLength: 5 }).cuffY).toBeCloseTo(-8, 6);
   });
 
   it('makes a short sleeve when the chart gives no sleeve length', () => {
-    expect(buildSleeve(body, { chest: 104 }).cuffY).toBeCloseTo(-SHORT_SLEEVE_FRACTION * reach, 6);
+    expect(buildSleeve(body, { chest: 104 }).cuffY).toBeCloseTo(-SHORT_SLEEVE_CM, 6);
   });
 
   it('reaches from the cuff over the top of the arm, and not above the shoulder seam by more than a dome', () => {
@@ -410,5 +414,92 @@ describe('buildShellEdges', () => {
     expect(y(1)).toBeGreaterThan(y(0));
     expect(y(3)).toBeCloseTo(frame.neckY, 4);
     expect(y(2)).toBeLessThan(y(3));
+  });
+});
+
+describe('a size is the same cloth on every body', () => {
+  const shirt: GarmentSpec = { chest: 112, shoulder: 46, length: 70, sleeveLength: 60 };
+  const slim = body;
+  const broad: BodyParams = { ...body, heightCm: 182, chest: 100, waist: 88, hip: 102, shoulder: 44, sleeve: 60, backLength: 44, legLength: 104 };
+  const big: BodyParams = { ...body, chest: 124, waist: 112, hip: 118 };
+  // the garment's own girth a given distance below the neck
+  const ownGirth = (p: BodyParams, below: number): number => {
+    const f = topFrame(p, shirt);
+    const ring = f.rings.find((r) => Math.abs(r.y - (f.neckY - below)) < 1e-6)!;
+    return ringPerimeter(ring.cut);
+  };
+  const sleeveGirths = (p: BodyParams): number[] => {
+    const s = buildSleeve(p, shirt);
+    const per = SLEEVE_RADIAL + 1;
+    const out: number[] = [];
+    const rings = Math.floor((s.pattern.length / 3 - 1) / per);
+    // the cuff, and the top of the sleeve (below the dome over the shoulder)
+    for (const r of [1, rings - 4]) {
+      let g = 0;
+      for (let k = 0; k < SLEEVE_RADIAL; k++) {
+        const a = (r * per + k) * 3;
+        const b = (r * per + k + 1) * 3;
+        g += Math.hypot(s.pattern[a]! - s.pattern[b]!, s.pattern[a + 2]! - s.pattern[b + 2]!);
+      }
+      out.push(g);
+    }
+    return out;
+  };
+
+  it('has the same girths, whoever wears it', () => {
+    for (const below of [CHEST_BELOW_NECK, WAIST_BELOW_NECK, 0]) {
+      expect(ownGirth(broad, below)).toBeCloseTo(ownGirth(slim, below), 1);
+      expect(ownGirth(big, below)).toBeCloseTo(ownGirth(slim, below), 1);
+    }
+    expect(ownGirth(slim, CHEST_BELOW_NECK)).toBeCloseTo(112, 0);
+  });
+
+  it('is stretched over a body bigger than it, not cut bigger', () => {
+    const f = topFrame(big, shirt);
+    const ring = f.rings.find((r) => Math.abs(r.y - (f.neckY - CHEST_BELOW_NECK)) < 1e-6)!;
+    expect(ringPerimeter(ring.r)).toBeGreaterThan(ringPerimeter(ring.cut) + 4);
+  });
+
+  it('has the same sleeves, whoever wears it', () => {
+    const a = sleeveGirths(slim);
+    sleeveGirths(broad).forEach((g, i) => expect(g).toBeCloseTo(a[i]!, 1));
+    sleeveGirths(big).forEach((g, i) => expect(g).toBeCloseTo(a[i]!, 1));
+  });
+
+  it('has the same sleeve length, whoever wears it: a shorter arm gathers more of it', () => {
+    const cloth = (p: BodyParams): number => {
+      const s = buildSleeve(p, shirt);
+      return -s.cuffY + s.extra;
+    };
+    // the garment's shoulders (46 cm) reach past the body's down the arm: broad's shoulders are 5 cm wider than slim's,
+    // so 2.5 cm less of each side lies down the arm
+    expect(cloth(broad)).toBeCloseTo(cloth(slim) - 2.5, 6);
+  });
+});
+
+describe('the neckline', () => {
+  const f = topFrame(body, { chest: 110, shoulder: 44, length: 70 });
+  const n = SHELL_HALF_SEGMENTS;
+  const topRow = (mesh: { positions: Float32Array }): number[] => {
+    const rows = mesh.positions.length / 3 / (n + 1);
+    return Array.from({ length: n + 1 }, (_, k) => mesh.positions[((rows - 1) * (n + 1) + k) * 3 + 1]!);
+  };
+
+  it('dips in a U at the front, a little at the back, and meets the base of the neck at the sides', () => {
+    const front = topRow(buildShellHalf(f, 'front'));
+    const back = topRow(buildShellHalf(f, 'back'));
+    expect(front[n / 2]).toBeCloseTo(f.neckY - f.frontNeckDrop, 4);
+    expect(back[n / 2]).toBeCloseTo(f.neckY - f.backNeckDrop, 4);
+    expect(f.frontNeckDrop).toBeGreaterThan(f.backNeckDrop * 3);
+    expect(front[0]).toBeCloseTo(f.neckY, 4);
+    // lowest at the centre, rising steadily to the sides
+    for (let k = 1; k <= n / 2; k++) expect(front[k]!).toBeLessThanOrEqual(front[k - 1]! + 1e-9);
+  });
+
+  it('has its edge band along it', () => {
+    const edges = buildShellEdges(f, 'front');
+    const outer = (k: number) => edges.positions[(3 * (n + 1) + k) * 3 + 1]!;
+    expect(outer(n / 2)).toBeCloseTo(f.neckY - f.frontNeckDrop, 4);
+    expect(outer(0)).toBeCloseTo(f.neckY, 4);
   });
 });
